@@ -1,0 +1,11 @@
+# Example Home Assistant configuration snippet.
+
+lovelace:
+  mode: yaml
+  resources:
+    - url: /local/decentralight/decentralight-room-card.js
+      type: module
+
+homeassistant:
+  packages:
+    decentralight: !include helpers.yaml

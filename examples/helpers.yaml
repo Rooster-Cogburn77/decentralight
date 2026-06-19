@@ -1,0 +1,22 @@
+input_text:
+  decentralight_example_scene_state:
+    name: decentralight example scene state
+    max: 255
+
+  decentralight_example_effect_state:
+    name: decentralight example effect state
+    max: 255
+
+  decentralight_example_light_order:
+    name: decentralight example light order
+    max: 255
+
+input_boolean:
+  decentralight_example_scene_enabled:
+    name: decentralight example scene enabled
+
+input_datetime:
+  decentralight_example_wake_time:
+    name: decentralight example wake time
+    has_date: false
+    has_time: true

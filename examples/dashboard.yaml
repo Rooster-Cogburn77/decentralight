@@ -1,0 +1,55 @@
+title: decentralight demo
+views:
+  - title: decentralight
+    path: decentralight
+    cards:
+      - type: custom:decentralight-room-card
+        name: example living
+        area_id: example_living
+        entity: group.example_living_lights
+        group_entity: group.example_living_lights
+        command_entity: group.example_living_lights
+        lights:
+          - light.example_living_ceiling
+          - light.example_living_lamp
+        scene_store_entity: input_text.decentralight_example_scene_state
+        effect_store_entity: input_text.decentralight_example_effect_state
+        light_order_entity: input_text.decentralight_example_light_order
+        scene_recipes:
+          - key: relax
+            name: relax
+            brightness_pct: 64
+            color_temp_kelvin: 2700
+            colors:
+              - "#ffd17a"
+              - "#ffb36d"
+          - key: energize
+            name: energize
+            brightness_pct: 100
+            color_temp_kelvin: 5000
+            colors:
+              - "#f6ffff"
+              - "#a7e5ff"
+        effect_presets:
+          - value: candle
+            name: candle
+            colors:
+              - "#ffd18e"
+              - "#f6bf7a"
+          - value: fireplace
+            name: fireplace
+            colors:
+              - "#ff8a3d"
+              - "#f06d2d"
+
+      - type: custom:decentralight-room-card
+        name: example cooking
+        area_id: example_cooking
+        entity: group.example_kitchen_lights
+        group_entity: group.example_kitchen_lights
+        command_entity: group.example_kitchen_lights
+        lights:
+          - light.example_kitchen_counter
+        scene_store_entity: input_text.decentralight_example_scene_state
+        effect_store_entity: input_text.decentralight_example_effect_state
+        light_order_entity: input_text.decentralight_example_light_order

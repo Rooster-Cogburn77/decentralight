@@ -1,0 +1,26 @@
+- id: decentralight_example_scene_enable
+  alias: decentralight example scene enable
+  trigger:
+    - platform: state
+      entity_id: input_boolean.decentralight_example_scene_enabled
+      to: "on"
+  action:
+    - service: light.turn_on
+      target:
+        entity_id: group.example_living_lights
+      data:
+        brightness_pct: 64
+        color_temp_kelvin: 2700
+
+- id: decentralight_example_wake
+  alias: decentralight example wake
+  trigger:
+    - platform: time
+      at: input_datetime.decentralight_example_wake_time
+  action:
+    - service: light.turn_on
+      target:
+        entity_id: group.example_living_lights
+      data:
+        brightness_pct: 100
+        transition: 1800
