@@ -19,6 +19,34 @@ This v1 export was extracted from a working local Home Assistant deployment, scr
 
 No screenshots, private runbooks, private deployment logs, or real device inventories are included.
 
+## Requirements
+
+  Decentralight runs inside Home Assistant as a Lovelace custom card. It does not include bulb firmware, a radio stack, or a lighting bridge; it controls light entities that already exist in your Home Assistant instance.
+
+Required:
+
+  - Home Assistant with Lovelace custom cards enabled.
+  - Smart lights exposed to Home Assistant as `light.*` entities.
+  - Lights that support brightness control.
+  - For color scenes/effects, lights that support RGB/XY/HS color control.
+  - Helper entities for storing scene/effect/card state, using the example YAML as a starting point.
+  - A modern browser or Home Assistant mobile app.
+
+Recommended:
+
+  - A local radio/control path instead of cloud-only lights.
+  - Zigbee bulbs with either Zigbee2MQTT or ZHA.
+  - A dedicated Zigbee coordinator, such as a USB or network coordinator supported by Zigbee2MQTT/ZHA.
+  - Room or area group entities for faster whole-room commands.
+  - Stable Home Assistant entity names before wiring the card.
+  - A small test room first, before applying the card to a large whole-home lighting setup.
+
+Notes:
+
+  - Zigbee is recommended, not strictly required.
+  - Wi-Fi, Z-Wave, Matter, or other lights can work if Home Assistant exposes them as compatible `light.*` entities.
+  - Smooth effects depend on the responsiveness of your local network, bulbs, integration, and Home Assistant instance.
+
 ## Install
 
 1. Copy `src/decentralight-room-card.js` into a Home Assistant `www/decentralight/` directory.
