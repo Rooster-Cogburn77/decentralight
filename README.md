@@ -1,8 +1,12 @@
 # Decentralight
 
-Decentralight is a custom Home Assistant Lovelace light dashboard card. This v1 export was extracted from a working local Home Assistant deployment, scrubbed, and repackaged with generic examples.
+Decentralight is a custom Home Assistant Lovelace light dashboard card. 
 
-The card is shared as-is. Issues and pull requests are welcome, but no support SLA is promised. Users are responsible for adapting entity IDs, reviewing the examples, and testing changes in their own Home Assistant instance.
+The intent of decentralight is to provide locally owned/operated open-source home lighting effects, for anyone wishing to run these at home. This system is compatible with HomeAssistant UI, and works with various automated bulb manufacturers. 
+
+The card is shared as-is. Issues and pull requests are welcome, and any ideas, suggestions or improvements to the code are greatly appreciated! 
+
+This v1 export was extracted from a working local Home Assistant deployment, scrubbed, and repackaged with generic examples.
 
 ## What Is Included
 
