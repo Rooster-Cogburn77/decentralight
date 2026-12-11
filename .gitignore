@@ -1,27 +1,7 @@
-# Local Home Assistant data
-.storage/
-secrets.yaml
-known_devices.yaml
-
-# Local captures and screenshots
-reference-frames/
-screenshots/
-captures/
-*.png
-*.jpg
-*.jpeg
-*.webp
-
-# Build and temp output
-build/
-dist/
-tmp/
-temp/
-node_modules/
-*.log
-
-# OS/editor files
+__pycache__/
+*.py[cod]
+.pytest_cache/
 .DS_Store
 Thumbs.db
-.vscode/
-.idea/
+/generated/
+/house.yaml

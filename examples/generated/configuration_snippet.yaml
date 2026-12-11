@@ -1,0 +1,16 @@
+# Add to your Home Assistant configuration.yaml:
+homeassistant:
+  packages: !include_dir_named packages
+
+lovelace:
+  dashboards:
+    decentralight-lights:
+      mode: yaml
+      title: "Lights"
+      icon: mdi:lightbulb-group
+      show_in_sidebar: true
+      filename: decentralight_dashboard.yaml
+
+# Lovelace Resource (Settings -> Dashboards -> Resources -> Add Resource):
+#   URL: /local/decentralight/decentralight-room-card.js?v=2.0.0
+#   Type: JavaScript Module

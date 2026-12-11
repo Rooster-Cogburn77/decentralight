@@ -1,0 +1,307 @@
+title: Lights
+views:
+- title: Home
+  path: home
+  icon: mdi:home
+  cards:
+  - type: custom:decentralight-section-label
+    label: Rooms
+  - type: grid
+    columns: 1
+    square: false
+    cards:
+    - type: custom:decentralight-room-card
+      entity: light.decentralight_living_room_composite
+      group_entity: light.decentralight_living_room_lights
+      command_entity: light.decentralight_living_room_lights
+      playback_scope: living_room
+      dashboard_path: decentralight-lights
+      name: Living Room
+      icon: mdi:sofa
+      navigation_path: /decentralight-lights/living-room
+      show_color_control: false
+    - type: custom:decentralight-room-card
+      entity: light.decentralight_kitchen_composite
+      group_entity: light.decentralight_kitchen_lights
+      command_entity: light.decentralight_kitchen_lights
+      playback_scope: kitchen
+      dashboard_path: decentralight-lights
+      name: Kitchen
+      icon: mdi:silverware-fork-knife
+      navigation_path: /decentralight-lights/kitchen
+      show_color_control: false
+    - type: custom:decentralight-room-card
+      entity: light.decentralight_patio_composite
+      group_entity: light.decentralight_patio_lights
+      command_entity: light.decentralight_patio_lights
+      playback_scope: patio
+      dashboard_path: decentralight-lights
+      name: Patio
+      icon: mdi:weather-sunset
+      navigation_path: /decentralight-lights/patio
+      show_color_control: false
+  - type: custom:decentralight-section-label
+    label: Zones
+  - type: grid
+    columns: 1
+    square: false
+    cards:
+    - type: custom:decentralight-room-card
+      entity: light.decentralight_downstairs_composite
+      group_entity: light.decentralight_downstairs_lights
+      command_entity: light.decentralight_downstairs_lights
+      playback_scope: downstairs
+      dashboard_path: decentralight-lights
+      is_zone: true
+      name: Downstairs
+      icon: mdi:home-floor-1
+      navigation_path: /decentralight-lights/downstairs
+      show_color_control: false
+    - type: custom:decentralight-room-card
+      entity: light.decentralight_whole_home_composite
+      group_entity: light.decentralight_whole_home_lights
+      command_entity: light.decentralight_whole_home_lights
+      playback_scope: whole_home
+      dashboard_path: decentralight-lights
+      is_zone: true
+      name: All Lights
+      icon: mdi:lightbulb-group
+      navigation_path: /decentralight-lights/whole-home
+      show_color_control: false
+  - type: custom:decentralight-default-dashboard
+    dashboard_path: decentralight-lights
+- title: Living Room
+  path: living-room
+  icon: mdi:sofa
+  cards:
+  - type: custom:decentralight-room-card
+    entity: light.decentralight_living_room_composite
+    group_entity: light.decentralight_living_room_lights
+    command_entity: light.decentralight_living_room_lights
+    playback_scope: living_room
+    dashboard_path: decentralight-lights
+    name: Living Room
+    icon: mdi:sofa
+    area_id: living_room
+    lights:
+    - light.living_room_ceiling
+    - light.living_room_lamp
+    - light.living_room_strip
+    base_preset:
+      name: Base
+      brightness_pct: 100
+      color_temp_kelvin: 4000
+    scene_store_entity: input_text.decentralight_living_room_scene_keys
+    effect_store_entity: input_text.decentralight_living_room_effect_keys
+    light_order_entity: input_text.decentralight_living_room_light_order
+    tile_order_entity: input_text.decentralight_living_room_tile_order
+    scene_recipes:
+    - &id001
+      name: Relax
+      scene_id: relax
+    - &id002
+      name: Chill
+      scene_id: chill
+    - &id003
+      name: Energize
+      scene_id: energize
+    - &id004
+      name: Savanna sunset
+      scene_id: savanna sunset
+    - &id005
+      name: Tropical twilight
+      scene_id: tropical twilight
+    - &id006
+      name: Galaxy
+      scene_id: galaxy
+    effect_presets:
+    - candle
+    - fireplace
+    - cosmos
+    - enchant
+    - underwater
+    - sunbeam
+    gradient_strips:
+    - light.living_room_strip
+    wake_schedule:
+      time_entity: input_datetime.decentralight_living_room_schedule_time
+      weekdays_entity: input_boolean.decentralight_living_room_schedule_weekdays_enabled
+      script_entity: script.decentralight_wake_living_room
+      label: Weekday sunrise
+      meta: 30 min to 100%
+- title: Kitchen
+  path: kitchen
+  icon: mdi:silverware-fork-knife
+  cards:
+  - type: custom:decentralight-room-card
+    entity: light.decentralight_kitchen_composite
+    group_entity: light.decentralight_kitchen_lights
+    command_entity: light.decentralight_kitchen_lights
+    playback_scope: kitchen
+    dashboard_path: decentralight-lights
+    name: Kitchen
+    icon: mdi:silverware-fork-knife
+    area_id: kitchen
+    lights:
+    - light.kitchen_ceiling
+    - light.kitchen_counter
+    base_preset:
+      name: Base
+      brightness_pct: 100
+      color_temp_kelvin: 4000
+    scene_store_entity: input_text.decentralight_kitchen_scene_keys
+    effect_store_entity: input_text.decentralight_kitchen_effect_keys
+    light_order_entity: input_text.decentralight_kitchen_light_order
+    tile_order_entity: input_text.decentralight_kitchen_tile_order
+    scene_recipes:
+    - name: Relax
+      scene_id: relax
+    - name: Energize
+      scene_id: energize
+    - name: Chill
+      scene_id: chill
+    effect_presets:
+    - candle
+    - fireplace
+    - cosmos
+    - enchant
+    - underwater
+    - sunbeam
+- title: Patio
+  path: patio
+  icon: mdi:weather-sunset
+  cards:
+  - type: custom:decentralight-room-card
+    entity: light.decentralight_patio_composite
+    group_entity: light.decentralight_patio_lights
+    command_entity: light.decentralight_patio_lights
+    playback_scope: patio
+    dashboard_path: decentralight-lights
+    name: Patio
+    icon: mdi:weather-sunset
+    area_id: patio
+    lights:
+    - light.patio_porch
+    - light.patio_string
+    base_preset:
+      name: Base
+      brightness_pct: 100
+      color_temp_kelvin: 4000
+    scene_store_entity: input_text.decentralight_patio_scene_keys
+    effect_store_entity: input_text.decentralight_patio_effect_keys
+    light_order_entity: input_text.decentralight_patio_light_order
+    tile_order_entity: input_text.decentralight_patio_tile_order
+    scene_recipes:
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    effect_presets:
+    - candle
+    - fireplace
+    - cosmos
+    - enchant
+    - underwater
+    - sunbeam
+    sunset_schedule:
+      enabled_entity: input_boolean.decentralight_patio_sunset_enabled
+      script_entity: script.decentralight_sunset_patio
+      label: Patio sunset
+      meta: On 30 min before sunset
+- title: Downstairs
+  path: downstairs
+  icon: mdi:home-floor-1
+  cards:
+  - type: custom:decentralight-room-card
+    entity: light.decentralight_downstairs_composite
+    group_entity: light.decentralight_downstairs_lights
+    command_entity: light.decentralight_downstairs_lights
+    playback_scope: downstairs
+    dashboard_path: decentralight-lights
+    name: Downstairs
+    icon: mdi:home-floor-1
+    area_id:
+    - living_room
+    - kitchen
+    lights:
+    - light.living_room_ceiling
+    - light.living_room_lamp
+    - light.living_room_strip
+    - light.kitchen_ceiling
+    - light.kitchen_counter
+    base_preset:
+      name: Base
+      brightness_pct: 100
+      color_temp_kelvin: 4000
+    scene_store_entity: input_text.decentralight_downstairs_scene_keys
+    effect_store_entity: input_text.decentralight_downstairs_effect_keys
+    light_order_entity: input_text.decentralight_downstairs_light_order
+    tile_order_entity: input_text.decentralight_downstairs_tile_order
+    scene_recipes:
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    effect_presets:
+    - candle
+    - fireplace
+    - cosmos
+    - enchant
+    - underwater
+    - sunbeam
+    is_zone: true
+    gradient_strips:
+    - light.living_room_strip
+- title: All Lights
+  path: whole-home
+  icon: mdi:lightbulb-group
+  cards:
+  - type: custom:decentralight-room-card
+    entity: light.decentralight_whole_home_composite
+    group_entity: light.decentralight_whole_home_lights
+    command_entity: light.decentralight_whole_home_lights
+    playback_scope: whole_home
+    dashboard_path: decentralight-lights
+    name: All Lights
+    icon: mdi:lightbulb-group
+    area_id:
+    - living_room
+    - kitchen
+    - patio
+    lights:
+    - light.living_room_ceiling
+    - light.living_room_lamp
+    - light.living_room_strip
+    - light.kitchen_ceiling
+    - light.kitchen_counter
+    - light.patio_porch
+    - light.patio_string
+    base_preset:
+      name: Base
+      brightness_pct: 100
+      color_temp_kelvin: 4000
+    scene_store_entity: input_text.decentralight_whole_home_scene_keys
+    effect_store_entity: input_text.decentralight_whole_home_effect_keys
+    light_order_entity: input_text.decentralight_whole_home_light_order
+    tile_order_entity: input_text.decentralight_whole_home_tile_order
+    scene_recipes:
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    effect_presets:
+    - candle
+    - fireplace
+    - cosmos
+    - enchant
+    - underwater
+    - sunbeam
+    is_zone: true
+    gradient_strips:
+    - light.living_room_strip

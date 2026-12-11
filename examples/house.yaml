@@ -1,0 +1,101 @@
+# Decentralight example house -- fully generic, zero real devices or private data.
+#
+# Generate the Home Assistant files with:
+#   python tools/generate_house.py --config examples/house.yaml --out examples/generated
+# Verify determinism (fails if examples/generated drifts from this file):
+#   python tools/generate_house.py --config examples/house.yaml --out examples/generated --check
+#
+# Replace every light.* entity below with entities from your own Home Assistant.
+
+dashboard:
+  # Home Assistant requires a hyphen (-) in a YAML dashboard path.
+  path: decentralight-lights
+  title: Lights
+  resource_url: /local/decentralight/decentralight-room-card.js?v=2.0.0
+
+transport:
+  # Base MQTT topic for your Zigbee2MQTT instance (Path A only).
+  z2m_base_topic: zigbee2mqtt
+
+rooms:
+  - id: living_room
+    name: Living Room
+    icon: mdi:sofa
+    lights:
+      - light.living_room_ceiling
+      - light.living_room_lamp
+      - light.living_room_strip
+    # Gradient strips must also appear in `lights`. Optional; drives the
+    # 3-color gradient playback path on Zigbee2MQTT.
+    gradient_strips:
+      - light.living_room_strip
+    base_preset:
+      name: Base
+      brightness_pct: 100
+      color_temp_kelvin: 4000
+    wake_schedule:
+      enabled: true
+      default_time: "07:00:00"
+      label: Weekday sunrise
+      meta: 30 min to 100%
+
+  - id: kitchen
+    name: Kitchen
+    icon: mdi:silverware-fork-knife
+    lights:
+      - light.kitchen_ceiling
+      - light.kitchen_counter
+    default_scenes:
+      - relax
+      - energize
+      - chill
+
+  - id: patio
+    name: Patio
+    icon: mdi:weather-sunset
+    lights:
+      - light.patio_porch
+      - light.patio_string
+    sunset_schedule:
+      enabled: true
+      offset: "-00:30:00"
+      label: Patio sunset
+      meta: On 30 min before sunset
+
+zones:
+  # A zone groups existing rooms; it inherits their lights and strips.
+  - id: downstairs
+    name: Downstairs
+    icon: mdi:home-floor-1
+    rooms:
+      - living_room
+      - kitchen
+  - id: whole_home
+    name: All Lights
+    icon: mdi:lightbulb-group
+    rooms:
+      - living_room
+      - kitchen
+      - patio
+
+remotes:
+  # Optional physical remotes (bound to a room).
+  # transport: z2m uses an MQTT action topic; transport: zha_event uses device_ieee.
+  - id: living_remote
+    name: Living Room Remote
+    room: living_room
+    transport: z2m
+    topic: zigbee2mqtt/living_remote/action
+    actions:
+      toggle: on_press
+      brighten: up_press
+      dim: down_press
+  - id: kitchen_switch
+    name: Kitchen Switch
+    room: kitchen
+    transport: zha_event
+    device_ieee: "00:00:00:00:00:00:00:01"
+    actions:
+      toggle: toggle
+      brighten: step_with_on_off
+      dim: step

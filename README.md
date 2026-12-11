@@ -1,98 +1,101 @@
 # Decentralight
 
-Decentralight is a custom Home Assistant Lovelace light dashboard card. 
+Decentralight is a custom Home Assistant Lovelace lighting dashboard with a portable
+server-side engine and a declarative house generator. It provides locally operated,
+open-source home lighting effects for anyone wishing to run them at home. It works inside
+the Home Assistant UI and supports various automated bulb manufacturers.
 
-The intent of decentralight is to provide locally owned/operated open-source home lighting effects, for anyone wishing to run these at home. This system is compatible with HomeAssistant UI, and works with various automated bulb manufacturers. 
+This v2.0.0 export was extracted from a working local Home Assistant deployment,
+generalized for arbitrary houses, and repackaged with a generic example house and
+validation tooling.
 
-The card is shared as-is. Issues and pull requests are welcome, and any ideas, suggestions or improvements to the code are greatly appreciated! 
+## What's new in v2.0.0 vs v1.0.0
 
-This v1 export was extracted from a working local Home Assistant deployment, scrubbed, and repackaged with generic examples.
+- **Server-backed dual-transport engine** — playback runs inside Home Assistant scripts,
+  not the browser. A Zigbee2MQTT MQTT path drives gradient strips and atomic color fades;
+  a universal power-safe `light.turn_on` path drives any standard HA `light.*` entity
+  (ZHA, Matter, Thread, Wi-Fi, mixed brands).
+- **Declarative house generator** — one `house.yaml` produces light groups, template
+  composite lights, helper entities, wake/sunset/remote automations, the script engine, and
+  a Lovelace dashboard. `--check` proves determinism and rejects drift.
+- **CIE `xy` scene playback + 3-color gradient strips**, mixed `MY SCENES` reorder,
+  stay-open try/pin scene library, and custom flame variations.
+- **Generic example + validator** — `examples/house.yaml` generates `examples/generated/`
+  with zero hand drift, and `scripts/validate_export.py` validates and privacy-scans the
+  whole export.
 
 ## What Is Included
 
-- `src/decentralight-room-card.js`: custom Lovelace card module.
-- `examples/dashboard.yaml`: example dashboard card wiring.
-- `examples/configuration.yaml`: resource and helper include snippet.
-- `examples/helpers.yaml`: generic helper entities.
-- `examples/automations.yaml`: optional generic automation examples.
-- `scripts/validate_yaml.py`: lightweight example YAML parser.
+- `src/decentralight-room-card.js` — custom Lovelace card module.
+- `templates/decentralight_engine.yaml` — dual-transport HA script engine.
+- `tools/generate_house.py` — `house.yaml` -> HA package + dashboard generator.
+- `examples/house.yaml` + `examples/generated/` — generic example house and its output.
+- `scripts/validate_export.py` — standalone export validator + privacy scanner.
+- `SETUP.md` — human multi-setup install & commissioning guide.
+- `AGENT_SETUP.md` — AI-agent playbook to configure and verify your own house.
+- `tests/` — synthetic-house end-to-end proof + Zigbee wire check.
 
-No screenshots, private runbooks, private deployment logs, or real device inventories are included.
+No screenshots, private runbooks, deployment logs, or real device inventories are included.
 
 ## Requirements
 
-  Decentralight runs inside Home Assistant as a Lovelace custom card. It does not include bulb firmware, a radio stack, or a lighting bridge; it controls light entities that already exist in your Home Assistant instance.
+Decentralight runs inside Home Assistant as a Lovelace custom card plus HA scripts. It does
+not include bulb firmware, a radio stack, or a lighting bridge; it controls `light.*`
+entities that already exist in your Home Assistant instance.
 
 Required:
 
-  - Home Assistant with Lovelace custom cards enabled.
-  - Smart lights exposed to Home Assistant as `light.*` entities.
-  - Lights that support brightness control.
-  - For color scenes/effects, lights that support RGB/XY/HS color control.
-  - Helper entities for storing scene/effect/card state, using the example YAML as a starting point.
-  - A modern browser or Home Assistant mobile app.
+- Home Assistant with Lovelace (YAML-mode dashboards and custom cards enabled).
+- Smart lights exposed to Home Assistant as `light.*` entities.
+- Lights that support brightness control.
+- For color scenes/effects, lights that support RGB/XY/HS color control.
+- A modern browser or the Home Assistant mobile app.
+- Python 3.10+ with `PyYAML` (`pip install -r requirements.txt` or `pip install pyyaml`) to run `tools/generate_house.py`.
 
-Recommended:
+Radio / transport (any one path):
 
-  - A local radio/control path instead of cloud-only lights.
-  - Zigbee bulbs with either Zigbee2MQTT or ZHA.
-  - A dedicated Zigbee coordinator, such as a USB or network coordinator supported by Zigbee2MQTT/ZHA.
-  - Room or area group entities for faster whole-room commands.
-  - Stable Home Assistant entity names before wiring the card.
-  - A small test room first, before applying the card to a large whole-home lighting setup.
-
-Notes:
-
-  - Zigbee is recommended, not strictly required.
-  - Wi-Fi, Z-Wave, Matter, or other lights can work if Home Assistant exposes them as compatible `light.*` entities.
-  - Smooth effects depend on the responsiveness of your local network, bulbs, integration, and Home Assistant instance.
+- **Path A — Zigbee2MQTT (recommended):** unlocks 3-color gradient strips, atomic
+  zero-blackout fades, and custom flame previews. See `SETUP.md`.
+- **Path B — ZHA:** works out of the box through the universal `light.turn_on` path.
+- **Path C — Matter / Thread / Wi-Fi / mixed brands:** CT-only and dimmer-only fallbacks
+  are handled automatically.
 
 ## Install
 
-1. Copy `src/decentralight-room-card.js` into a Home Assistant `www/decentralight/` directory.
-2. Add a Lovelace resource:
+Follow `SETUP.md` for the full guided install, or hand `AGENT_SETUP.md` to your own
+Gemini / Claude / Codex / OpenCode agent. In short:
 
-```yaml
-url: /local/decentralight/decentralight-room-card.js
-type: module
-```
+1. Write `house.yaml` describing your rooms, lights, gradient strips, and optional
+   wake/sunset schedules and remotes.
+2. Run `python tools/generate_house.py --config house.yaml --out generated`.
+3. Copy `src/decentralight-room-card.js` into `config/www/decentralight/`.
+4. Place `generated/packages/decentralight.yaml` and `generated/decentralight_dashboard.yaml`
+   into your HA config and add the `generated/configuration_snippet.yaml` block to
+   `configuration.yaml`.
+5. Register the Lovelace resource `/local/decentralight/decentralight-room-card.js?v=2.0.0`
+   (type: JavaScript Module).
+6. Run `check_config`, verify HTTP 200 + SHA-256 on the served card, and test one room
+   before whole-home.
 
-3. Add a dashboard card using `examples/dashboard.yaml` as a starting point.
-4. Replace every `example_*` entity with entities from your own Home Assistant instance.
-5. When browser caching gets in the way, bump your own cache query on the resource URL.
+## Privacy & protocol adapter scope
 
-## Minimal Card
+User-facing code (`src/decentralight-room-card.js`, `tools/generate_house.py`) and hand-written/dashboard/snippet examples contain zero vendor brand tokens. `templates/decentralight_engine.yaml` (its verbatim generated package embed, tests, and hardware-compatibility docs) intentionally scopes only protocol-level Zigbee2MQTT ZCL adapters (`manuSpecificPhilips2`, `stop_hue_effect`, and Philips/Signify manufacturer detection) so Z2M bulbs and 3-color gradient strips work out of the box with zero private device addresses or house data anywhere in the repository.
 
-```yaml
-type: custom:decentralight-room-card
-name: example living
-area_id: example_living
-entity: group.example_living_lights
-group_entity: group.example_living_lights
-command_entity: group.example_living_lights
-lights:
-  - light.example_living_ceiling
-  - light.example_living_lamp
-scene_store_entity: input_text.decentralight_example_scene_state
-effect_store_entity: input_text.decentralight_example_effect_state
-light_order_entity: input_text.decentralight_example_light_order
-```
+## Versioning note
 
-## Local Validation
+`2.0.0` is the public release version of this export. It is independent of any private
+Home Assistant cache/resource token. Home Assistant requires a hyphen (`-`) in a YAML
+dashboard path — the example uses `decentralight-lights`.
 
-Run the JavaScript syntax check:
+## Local validation
 
-```powershell
-node --check src\decentralight-room-card.js
-```
+    node --check src/decentralight-room-card.js
+    python scripts/validate_export.py
+    python tools/generate_house.py --config examples/house.yaml --out examples/generated --check
 
-Run the example YAML parser:
-
-```powershell
-python scripts\validate_yaml.py
-```
-
-Before publishing or sharing a modified package, run privacy scans over the full export and manually review every remaining Home Assistant entity reference.
+Before publishing or sharing a modified package, run `scripts/validate_export.py`
+(privacy + trademark scan) and manually review every remaining Home Assistant entity
+reference.
 
 ## License
 

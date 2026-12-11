@@ -1,4 +1,5 @@
-const DECENTRALIGHT_ROOM_CARD_VERSION = "1";
+const DECENTRALIGHT_ROOM_CARD_VERSION = "2.0.0";
+const DECENTRALIGHT_DIMMABLE_MODES = new Set(["brightness", "color_temp", "hs", "xy", "rgb", "rgbw", "rgbww", "white"]);
 
 const DECENTRALIGHT_BRIGHTNESS_COMMIT_MS = 90;
 const DECENTRALIGHT_ZONE_BRIGHTNESS_COMMIT_MS = 260;
@@ -14,61 +15,91 @@ const DECENTRALIGHT_RGB_MATCH_TOLERANCE = 32;
 const DECENTRALIGHT_SCENE_LOOP_MS = 4200;
 const DECENTRALIGHT_SCENE_LOOP_TRANSITION = 3;
 const DECENTRALIGHT_EFFECT_LOOP_TRANSITION = 3;
-const DECENTRALIGHT_SCENE_LOOP_MAX_MEMBERS = 12;
-const DECENTRALIGHT_SCENE_LOOP_MAX_MS = 10 * 60 * 1000;
-const DECENTRALIGHT_SCENE_LOOP_HIDDEN_STOP_MS = 30 * 1000;
+
+function dlPlaybackScope(configOrEntity, store = null) {
+  if (!configOrEntity) {
+    return null;
+  }
+  if (typeof configOrEntity === "object") {
+    const explicit = String(configOrEntity.playback_scope || "").trim();
+    if (explicit) {
+      return explicit;
+    }
+    return dlPlaybackScope(configOrEntity.entity, store);
+  }
+  const entity = String(configOrEntity).trim();
+  const activeStore = store || (typeof window !== "undefined" ? window.__decentralightPresentationStoreV2 : null);
+  const registered = activeStore && activeStore.scopes ? activeStore.scopes.get(entity) : null;
+  if (registered && registered.playbackScope) {
+    return registered.playbackScope;
+  }
+  const compositeMatch = /^light\.decentralight_([a-z0-9_]+)_composite$/.exec(entity);
+  return compositeMatch ? compositeMatch[1] : null;
+}
+
+function dlSmoothRoomScene(scopeId, key) {
+  return !!dlPlaybackScope(scopeId)
+    && (key === "galaxy" || key === "tropical twilight" || key === "savanna sunset");
+}
+
+const DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT = 12;
+const DECENTRALIGHT_SERVER_LOOP_STAGGER_MIN_COMMANDS = 6;
+const DECENTRALIGHT_SERVER_LOOP_COMMAND_DELAY_MS = 75;
 const DECENTRALIGHT_HELPER_PENDING_MS = 5000;
 const DECENTRALIGHT_EMPTY_LIST_VALUE = "!";
 const DECENTRALIGHT_INPUT_TEXT_MAX_LENGTH = 255;
-const DECENTRALIGHT_HOME_NAVIGATION_PATH = "/decentralight/home";
+const DECENTRALIGHT_DASHBOARD_PATH = "decentralight-lights";
+const DECENTRALIGHT_HOME_NAVIGATION_PATH = `/${DECENTRALIGHT_DASHBOARD_PATH}/home`;
 const DECENTRALIGHT_ROTATION_VALUE_FLOOR = 0.72;
-const DECENTRALIGHT_EFFECT_BRIGHTNESS_FLOOR = 35;
 const DECENTRALIGHT_MAP_REAPPLY_MS = 450;
 const DECENTRALIGHT_ROOM_MAP_MAX_MEMBERS = 16;
 const DECENTRALIGHT_MAP_CENTER_RADIUS = 0.08;
 
 const DECENTRALIGHT_BLOCKED_EFFECT_VALUES = new Set([
+  "blink",
+  "breathe",
+  "colorloop",
+  "okay",
   "channel change",
   "finish effect",
   "no effect",
-  "stop effect",
   "stop effect",
   "init",
   "none",
   "off",
 ]);
 
-const DECENTRALIGHT_NATIVE_DEFAULT_EFFECT_VALUES = new Set([
-  "candle",
-  "fireplace",
+const DECENTRALIGHT_NATIVE_ONLY_EFFECTS = new Set(["candle", "fireplace", "sunrise", "sunset", "enchant"]);
+const DECENTRALIGHT_NATIVE_FIRST_EFFECTS = new Set([
+  ...DECENTRALIGHT_NATIVE_ONLY_EFFECTS, "glisten", "sparkle", "underwater", "sunbeam", "opal", "colorloop",
 ]);
 
-const DECENTRALIGHT_GROUP_MEMBERS = {
-  "group.example_home_lights": [
-    "light.example_living_ceiling",
-    "light.example_living_lamp",
-    "light.example_kitchen_counter",
-  ],
-  "group.example_indoor_lights": [
-    "light.example_living_ceiling",
-    "light.example_living_lamp",
-    "light.example_kitchen_counter",
-  ],
-  "group.example_living_lights": [
-    "light.example_living_ceiling",
-    "light.example_living_lamp",
-  ],
-  "group.example_kitchen_lights": [
-    "light.example_kitchen_counter",
-  ],
-};
+function dlIsGradientStrip(entityId, config = null, hass = null) {
+  if (!entityId || typeof entityId !== "string") {
+    return false;
+  }
+  if (config && dlNormalizeEntityList(config.gradient_strips).includes(entityId)) {
+    return true;
+  }
+  const attrs = hass?.states?.[entityId]?.attributes;
+  if (attrs && attrs.gradient !== undefined) {
+    return true;
+  }
+  if (entityId.startsWith("light.") && hass?.states?.[`select.${entityId.slice(6)}_gradient_scene`]) {
+    return true;
+  }
+  return false;
+}
 
-const DECENTRALIGHT_ZONE_CONTROL_TARGETS = new Set([
-  "group.example_home_lights",
-  "group.example_indoor_lights",
-  "group.example_living_lights",
-  "group.example_kitchen_lights",
-]);
+function dlEncodeGradientPoint(x, y) {
+  const bx = dlClamp(Math.floor((Number(x) * 4095) / 0.7347), 0, 4095);
+  const by = dlClamp(Math.floor((Number(y) * 4095) / 0.8264), 0, 4095);
+  return [bx & 0xff, ((by & 0x0f) << 4) | ((bx >> 8) & 0x0f), (by >> 4) & 0xff];
+}
+
+function dlEncodeGradient(p0, p1, p2) {
+  return [...dlEncodeGradientPoint(p0[0], p0[1]), ...dlEncodeGradientPoint(p1[0], p1[1]), ...dlEncodeGradientPoint(p2[0], p2[1])];
+}
 
 const DECENTRALIGHT_SCENE_RECIPES = {
   relax: {
@@ -112,6 +143,13 @@ const DECENTRALIGHT_SCENE_RECIPES = {
 
 const DECENTRALIGHT_EFFECT_GROUPS = [
   {
+    label: "SUNLIGHT",
+    tiles: [
+      { value: "sunrise", name: "Sunrise", colors: ["#ef9162", "#fff1b8"] },
+      { value: "sunset", name: "Sunset", colors: ["#ffc288", "#8d4054"] },
+    ],
+  },
+  {
     label: "FLAMES",
     tiles: [
       { value: "candle", name: "Candle", colors: ["#ffd18e", "#f6bf7a"] },
@@ -129,7 +167,7 @@ const DECENTRALIGHT_EFFECT_GROUPS = [
     label: "WAVY",
     tiles: [
       { value: "underwater", name: "Underwater", colors: ["#6ddcff", "#043657"] },
-      { value: "cosmos", name: "Cosmos", colors: ["#a37cff", "#25114f"] },
+      { value: "cosmos", name: "Cosmos", colors: ["#1a1f8a", "#52128a"] },
     ],
   },
   {
@@ -143,6 +181,7 @@ const DECENTRALIGHT_EFFECT_GROUPS = [
     label: "LOOPS",
     tiles: [
       { value: "prism", name: "Prism", colors: ["#fff35e", "#ed3d5d"] },
+      { value: "colorloop", name: "Colorloop", colors: ["#ff6633", "#816cff", "#20d9a1"] },
       { value: "opal", name: "Opal", colors: ["#edf7ff", "#78dcff"] },
     ],
   },
@@ -209,6 +248,54 @@ function dlEffectValue(value) {
   return String(value || "").trim().toLowerCase();
 }
 
+// The room favorite helper and HA playback key both carry the complete recipe.
+// Lowercase hex keeps names intact across the case-folding used for effect keys.
+function dlFlameKey(effect, color, name) {
+  const bytes = new TextEncoder().encode(name.trim());
+  return `fl.${effect === "candle" ? "c" : "f"}.${color.slice(1).toLowerCase()}.${Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function dlFlameVariation(key) {
+  const fields = /^fl\.([cf])\.([0-9a-f]{6})\.((?:[0-9a-f]{2})+)$/.exec(key);
+  if (!fields) return null;
+  try {
+    const name = decodeURIComponent(fields[3].replace(/../g, "%$&"));
+    return { value: key, base: fields[1] === "c" ? "candle" : "fireplace", name,
+      colors: ["#" + fields[2], "#" + fields[2]] };
+  } catch {
+    return null;
+  }
+}
+
+function dlFlameSettings(config, effect, color) {
+  // Wide-gamut RGB to CIE xy. Normalize luminance separately from the lamp dimmer.
+  const [r, g, b] = dlHexToRgb(color).map(n => {
+    const v = n / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const x = .664511*r + .154324*g + .162028*b;
+  const y = .283881*r + .668433*g + .047685*b;
+  const total = x + y + .000088*r + .07231*g + .986039*b;
+  if (!total) throw new Error("Choose a color brighter than black.");
+  const settings = config.native_effect_parameters?.[effect] || {};
+  return { speed: 128 / 255, ...settings, color: { xy: { x: x / total, y: y / total } } };
+}
+
+function dlNativeEffectSettings(config, effect) {
+  const key = dlEffectValue(effect);
+  if (!DECENTRALIGHT_NATIVE_FIRST_EFFECTS.has(key)) return {};
+  const parameters = config?.native_effect_parameters?.[key];
+  return parameters === undefined ? {} : { native_effect_parameters: parameters };
+}
+
+function dlMaySupportEffect(lamp, value, config = null) {
+  const firmware = value === "enchant" && config?.enchant_firmware ? dlEffectValue(config.enchant_firmware) : value;
+  // Enchant's room worker rechecks support when the lamp reports its effect list.
+  return !lamp || ["unknown", "unavailable"].includes(lamp.state) ||
+    (value === "enchant" && lamp.attributes.effect_list == null) ||
+    (lamp.attributes.effect_list || []).some(option => dlEffectValue(option) === firmware);
+}
+
 function dlEffectAllowed(value) {
   const normalized = dlEffectValue(value);
   const blockedKey = normalized.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
@@ -222,16 +309,6 @@ function dlEffectAllowed(value) {
     return false;
   }
   return true;
-}
-
-function dlEffectUsesNativeDefault(value) {
-  const normalized = dlEffectValue(value);
-  return dlEffectAllowed(normalized) && DECENTRALIGHT_NATIVE_DEFAULT_EFFECT_VALUES.has(normalized);
-}
-
-function dlEffectLoopAllowed(value) {
-  const normalized = dlEffectValue(value);
-  return dlEffectAllowed(normalized) && !dlEffectUsesNativeDefault(normalized);
 }
 
 function dlNormalizeBasePreset(value) {
@@ -276,6 +353,7 @@ function dlNormalizeSceneRecipe(value) {
     colorTempKelvin,
     transition: dlClamp(Math.round(Number(scene.transition ?? 1) || 1), 0, 60),
     spread: scene.spread || recipe.spread || "palette",
+    xy: Array.isArray(scene.xy) ? scene.xy : (Array.isArray(recipe.xy) ? recipe.xy : null),
     colors: (colors && colors.length ? colors : ["#5d6372", "#252830"]).slice(0, 8),
   };
 }
@@ -356,6 +434,13 @@ function dlHexToRgb(value, fallback = [103, 124, 255]) {
   ];
 }
 
+function dlRgbToHex(rgb) {
+  return dlSafeRgb(rgb)
+    .map((channel) => channel.toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+}
+
 function dlKelvinToRgb(kelvin) {
   const temp = dlClamp(Math.round(Number(kelvin) || 4000), 1000, 40000) / 100;
   const red = temp <= 66 ? 255 : 329.698727446 * Math.pow(temp - 60, -0.1332047592);
@@ -366,8 +451,8 @@ function dlKelvinToRgb(kelvin) {
   return dlSafeRgb([red, green, blue]);
 }
 
-function dlHsvToRgb(dl, saturation = 1, value = 1) {
-  const h = (((Number(dl) || 0) % 360) + 360) % 360;
+function dlHsvToRgb(angle, saturation = 1, value = 1) {
+  const h = (((Number(angle) || 0) % 360) + 360) % 360;
   const s = dlClamp(Number(saturation) || 0, 0, 1);
   const v = dlClamp(Number(value) || 0, 0, 1);
   const c = v * s;
@@ -668,6 +753,11 @@ function dlSpatialPaletteIndexes(lights, positions, colorCount, phase = 0) {
   return assigned;
 }
 
+function dlWheelStart(scene, frame = 0) {
+  const start = Math.abs(dlHash(scene.key || scene.name || "scene")) % 360;
+  return start + frame * 360 / DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT;
+}
+
 function dlWheelAnglesByEntity(lights, positions) {
   const angles = new Map();
   const centerLights = [];
@@ -794,13 +884,15 @@ class DecentralightPresentationStore {
     this.ignoreBeforeByEntity = new Map();
     this.memberCommandByEntity = new Map();
     this.selectedRecipeByScope = new Map();
-    this.sceneLoops = new Map();
+    this.pendingPlayback = new Map();
     this._commandGeneration = 0;
     this.activeGesture = null;
+    this.pendingSliderCalls = new Map();
+    this.sendingSliderCall = false;
     this.hass = null;
     this._notifyFrame = 0;
     this._externalTimer = 0;
-    this._bindLifecycleStops();
+    // HA owns playback while the page is closed or detached.
   }
 
   register(card, config) {
@@ -819,7 +911,6 @@ class DecentralightPresentationStore {
     const scopeId = card._dlScopeId;
     this.cards.delete(card);
     if (scopeId && !this._scopeStillUsed(scopeId)) {
-      this._stopSceneLoops(scopeId);
       this.scopes.delete(scopeId);
       this.displayStateByScope.delete(scopeId);
       this.localHoldByScope.delete(scopeId);
@@ -827,6 +918,15 @@ class DecentralightPresentationStore {
   }
 
   selection(scopeId) {
+    const id = this._activePlayback(scopeId);
+    if (id?.startsWith(`${scopeId}:scene:`)) {
+      const scene = dlNormalizeSceneRecipe({ scene_id: id.slice(`${scopeId}:scene:`.length) });
+      return { type: "scene", key: this._selectionKey("scene", scene.key), name: scene.name };
+    }
+    if (id?.startsWith(`${scopeId}:effect:`)) {
+      const value = id.slice(`${scopeId}:effect:`.length);
+      return { type: "effect", key: this._selectionKey("effect", value), value, name: dlTitle(value) };
+    }
     return this.selectedRecipeByScope.get(scopeId) || null;
   }
 
@@ -850,89 +950,226 @@ class DecentralightPresentationStore {
     return `${scopeId}:${this._selectionKey("effect", value)}`;
   }
 
+  _serverPlayback(scopeId) {
+    const scope = dlPlaybackScope(scopeId);
+    const states = this.hass?.states || {};
+    if (scope) {
+      return states[`script.decentralight_play_${scope}`]?.state === "on"
+        ? states[`group.decentralight_${scope}_palette`]?.attributes?.friendly_name || null : null;
+    }
+    // Older custom card configurations can still use the unscoped scripts.
+    for (const kind of ["scene", "effect"]) {
+      const key = states[`group.decentralight_${kind}_palette`]?.attributes?.friendly_name;
+      if (states[`script.decentralight_${kind}_loop_start`]?.state === "on" && key?.startsWith(`${scopeId}:${kind}:`)) return key;
+    }
+    return null;
+  }
+
+  _activePlayback(scopeId) {
+    const server = this._serverPlayback(scopeId);
+    const pending = this.pendingPlayback.get(scopeId);
+    if (!pending) return server;
+    if (pending.id === server || Date.now() >= pending.until) {
+      this.pendingPlayback.delete(scopeId);
+      return server;
+    }
+    return pending.id;
+  }
+
   isSceneLoopActive(scopeId, sceneKey) {
-    return this.sceneLoops.has(this._sceneLoopId(scopeId, sceneKey));
+    return this._activePlayback(scopeId) === this._sceneLoopId(scopeId, sceneKey);
   }
 
   isEffectLoopActive(scopeId, value) {
-    return this.sceneLoops.has(this._effectLoopId(scopeId, value));
+    return this._activePlayback(scopeId) === this._effectLoopId(scopeId, value);
+  }
+
+  _playbackCommand(scopeId, id, service, data) {
+    const pending = { id, until: Date.now() + DECENTRALIGHT_HELPER_PENDING_MS };
+    this.pendingPlayback.set(scopeId, pending);
+    const clearPending = () => {
+      if (this.pendingPlayback.get(scopeId) === pending) {
+        this.pendingPlayback.delete(scopeId);
+        this._scheduleNotify(false);
+      }
+    };
+    const request = this._callService("script", service, data);
+    request?.catch(clearPending);
+    window.setTimeout(clearPending, DECENTRALIGHT_HELPER_PENDING_MS);
+    this._scheduleNotify(false);
+    return request;
   }
 
   stopScopeSceneLoops(scopeId) {
-    this._stopSceneLoops(scopeId);
-    this._scheduleNotify(false);
+    const sceneKey = this._activePlayback(scopeId);
+    const scope = dlPlaybackScope(scopeId);
+    if (!sceneKey) return;
+    if (scope) return this._playbackCommand(scopeId, null, "decentralight_playback_control", { scope, scene_key: sceneKey, pause: true });
+    const kind = sceneKey.startsWith(`${scopeId}:effect:`) ? "effect" : "scene";
+    return this._playbackCommand(scopeId, null, "turn_off", {entity_id: `script.decentralight_${kind}_loop_start`});
   }
 
-  _bindLifecycleStops() {
-    const stop = () => this._stopAllSceneLoops();
-    if (typeof document !== "undefined" && document.addEventListener) {
-      document.addEventListener("visibilitychange", () => {
-        if (document.hidden) {
-          stop();
+  _nativeSceneEffectMembers(config, scene, members) {
+    const configured = config?.scene_native_effects?.[scene.key] || null;
+    if (configured) {
+      const targets = new Set(dlNormalizeEntityList(configured.targets));
+      return {
+        config: configured,
+        members: dlNormalizeEntityList(members).filter((entityId) => targets.has(entityId)),
+      };
+    }
+    if (scene.key === "chill") {
+      const stripTargets = dlNormalizeEntityList(members).filter((entityId) => {
+        if (!dlIsGradientStrip(entityId, config, this.hass)) {
+          return false;
         }
+        const effects = this.hass?.states?.[entityId]?.attributes?.effect_list || [];
+        return effects.some((option) => dlEffectValue(option) === "colorloop");
       });
-    }
-    if (typeof window !== "undefined" && window.addEventListener) {
-      window.addEventListener("pagehide", stop);
-      window.addEventListener("beforeunload", stop);
-    }
-  }
-
-  _timerApi(method) {
-    if (typeof window !== "undefined" && window && typeof window[method] === "function") {
-      return window[method].bind(window);
-    }
-    if (typeof globalThis !== "undefined" && typeof globalThis[method] === "function") {
-      return globalThis[method].bind(globalThis);
-    }
-    return () => 0;
-  }
-
-  _clearSceneLoop(loopId, loop) {
-    if (loop && loop.timer) {
-      this._timerApi("clearInterval")(loop.timer);
-    }
-    if (loop && loop.timeout) {
-      this._timerApi("clearTimeout")(loop.timeout);
-    }
-    this.sceneLoops.delete(loopId);
-  }
-
-  _stopSceneLoops(scopeId, exceptLoopId = null) {
-    Array.from(this.sceneLoops.entries()).forEach(([loopId, loop]) => {
-      if (!loopId.startsWith(`${scopeId}:`) || loopId === exceptLoopId) {
-        return;
+      if (stripTargets.length) {
+        return { config: { effect: "colorloop" }, members: stripTargets };
       }
-      this._clearSceneLoop(loopId, loop);
+    }
+    return { config: null, members: [] };
+  }
+
+  _serverLoopCommandForEntity(entityId, data) {
+    if (!entityId || !data) {
+      return null;
+    }
+    const command = {
+      entity_id: entityId,
+      transition: data.transition,
+    };
+    if (Number.isFinite(data.brightness_pct)) command.brightness_pct = data.brightness_pct;
+    if (Array.isArray(data.xy_color) && data.xy_color.length === 2) {
+      command.mode = "xy";
+      command.xy_color = data.xy_color;
+      if (Array.isArray(data.strip_gradient) && data.strip_gradient.length === 9) command.strip_gradient = data.strip_gradient;
+      if (Number.isFinite(Number(data.color_temp_kelvin))) command.color_temp_kelvin = data.color_temp_kelvin;
+    } else if (Array.isArray(data.rgb_color)) {
+      command.mode = "rgb";
+      command.rgb_color = data.rgb_color;
+    } else if (Number.isFinite(Number(data.color_temp_kelvin))) {
+      command.mode = "ct";
+      command.color_temp_kelvin = data.color_temp_kelvin;
+    } else {
+      command.mode = "brightness";
+    }
+    return command;
+  }
+
+  _sceneXyIndices(config, scene, orderedMembers, phase, options = {}) {
+    const n = scene.xy.length, positions = this._mapPositionsForConfig(config, orderedMembers, options), out = new Map();
+    if (positions) { const base = dlSpatialPaletteIndexes(orderedMembers, positions, n, 0); orderedMembers.forEach((id, i) => out.set(id, ((base.has(id) ? base.get(id) : i % n) + phase) % n)); return out; }
+    const slots = n === 5 ? [0, 2, 4, 1, 3] : n === 4 ? [0, 2, 1, 3] : Array.from({ length: n }, (_, i) => i);
+    let b = 0, s = 0;
+    orderedMembers.forEach((id) => out.set(id, ((dlIsGradientStrip(id, config, this.hass) ? slots[(s++) % n] : slots[(b++) % n]) + phase) % n));
+    return out;
+  }
+
+  _sceneLoopFrameCommands(config, scene, members, phase, options = {}) {
+    const orderedMembers = this._orderedSceneMembers(config, members, options);
+    if (Array.isArray(scene.xy) && scene.xy.length > 0 && !dlSmoothRoomScene(config.entity, scene.key)) {
+      const idxBy = this._sceneXyIndices(config, scene, orderedMembers, phase, options), n = scene.xy.length;
+      return orderedMembers.map((entityId) => {
+        const supportsColor = this._lightSupportsColor(entityId), supportsCt = !supportsColor && this._lightSupportsColorTemp(entityId);
+        const data = { transition: options.transition ?? DECENTRALIGHT_SCENE_LOOP_TRANSITION };
+        if (supportsColor) {
+          const idx = idxBy.get(entityId) || 0, p0 = scene.xy[idx];
+          data.xy_color = p0; data.color_temp_kelvin = scene.colorTempKelvin;
+          if (dlIsGradientStrip(entityId, config, this.hass) && n >= 2) {
+            if (n === 2) { const p2 = scene.xy[(idx + 1) % 2]; data.strip_gradient = dlEncodeGradient(p0, [Number(((p0[0]+p2[0])/2).toFixed(4)), Number(((p0[1]+p2[1])/2).toFixed(4))], p2); }
+            else { data.strip_gradient = dlEncodeGradient(p0, scene.xy[(idx + 1) % n], scene.xy[(idx + 2) % n]); }
+          }
+        } else if (supportsCt) { data.color_temp_kelvin = scene.colorTempKelvin; }
+        return this._serverLoopCommandForEntity(entityId, data);
+      }).filter(Boolean);
+    }
+    const colorByEntity = this._sceneRgbByEntity(config, scene, orderedMembers, { ...options, phase, keepLoop: true });
+    return orderedMembers.map((entityId) => {
+      const supportsColor = this._lightSupportsColor(entityId);
+      const supportsColorTemp = !supportsColor && this._lightSupportsColorTemp(entityId);
+      const rgb = supportsColor ? (colorByEntity.get(entityId) || dlKelvinToRgb(scene.colorTempKelvin)) : dlKelvinToRgb(scene.colorTempKelvin);
+      const data = {
+        transition: options.transition ?? DECENTRALIGHT_SCENE_LOOP_TRANSITION,
+      };
+      if (supportsColor) {
+        data.rgb_color = rgb;
+      } else if (supportsColorTemp) {
+        data.color_temp_kelvin = scene.colorTempKelvin;
+      }
+      return this._serverLoopCommandForEntity(entityId, data);
+    }).filter(Boolean);
+  }
+
+  _sceneLoopFrames(config, scene, members, options = {}) {
+    const wheel = scene.spread === "wheel";
+    const frameCount = dlSmoothRoomScene(config.entity, scene.key) ? scene.colors.length
+      : (Array.isArray(scene.xy) && scene.xy.length > 0) ? Math.min(DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT, scene.xy.length)
+      : wheel ? DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT
+      : Math.max(1, Math.min(DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT, members.length || DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT));
+    const timing = wheel ? { ...options, transition: DECENTRALIGHT_SCENE_LOOP_MS / 1000 } : options;
+    return Array.from({ length: frameCount }, (_unused, index) => ({
+      commands: this._sceneLoopFrameCommands(config, scene, members, index, timing),
+    }));
+  }
+
+  _effectLoopFrameCommands(config, value, members, phase, options = {}) {
+    const wanted = dlEffectValue(value);
+    const orderedMembers = this._orderedSceneMembers(config, members, options);
+    const colorByEntity = this._effectRgbByEntity(config, wanted, orderedMembers, { ...options, phase });
+    return orderedMembers.map((entityId) => {
+      const supportsColor = options.provisional?.has(entityId) || this._lightSupportsColor(entityId);
+      const supportsColorTemp = !supportsColor && this._lightSupportsColorTemp(entityId);
+      const rgb = supportsColor ? (colorByEntity.get(entityId) || dlKelvinToRgb(3600)) : dlKelvinToRgb(3600);
+      const data = {
+        transition: options.transition ?? DECENTRALIGHT_EFFECT_LOOP_TRANSITION,
+      };
+      if (supportsColor) {
+        data.rgb_color = rgb;
+      } else if (supportsColorTemp) {
+        data.color_temp_kelvin = 3600;
+      }
+      return this._serverLoopCommandForEntity(entityId, data);
+    }).filter(Boolean);
+  }
+
+  _effectLoopFrames(config, value, members, options = {}) {
+    const frameCount = value === "colorloop" ? DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT : value === "prism" ? dlEffectCatalogTile(value).colors.length
+      : Math.max(1, Math.min(DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT, members.length || DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT));
+    const playback = { ...options, keepLoop: true };
+    return Array.from({ length: frameCount }, (_unused, index) => ({
+      commands: this._effectLoopFrameCommands(config, value, members, index, playback),
+    })).filter((frame) => frame.commands.length);
+  }
+
+  _serverLoopCommandDelayMs(frames) {
+    const maxCommands = Math.max(0, ...frames.map((frame) => (frame && frame.commands ? frame.commands.length : 0)));
+    return maxCommands > DECENTRALIGHT_SERVER_LOOP_STAGGER_MIN_COMMANDS ? DECENTRALIGHT_SERVER_LOOP_COMMAND_DELAY_MS : 0;
+  }
+
+  _startServerLoop(loopId, scopeId, frames, nativeMembers = [], keepManualColors = false, nativeEffect = null, config = null) {
+    const scope = dlPlaybackScope(scopeId);
+    if (!frames.length) return;
+    const kind = loopId.startsWith(`${scopeId}:effect:`) ? "effect" : "scene";
+    this._playbackCommand(scopeId, loopId, "turn_on", {
+      entity_id: scope ? "script.decentralight_playback_control" : `script.decentralight_${kind}_loop_start`,
+      variables: {
+        scope,
+        frames,
+        ...(dlSmoothRoomScene(scopeId, loopId.split(":scene:")[1]) ? { palette_cycle_length: frames.length } : {}),
+        scene_key: loopId,
+        keep_manual_colors: keepManualColors,
+        preserve_brightness: true,
+        respect_power: true,
+        colorloop_members: nativeMembers,
+        ...(nativeEffect ? { native_effect_name: nativeEffect } : {}),
+        ...dlNativeEffectSettings(config, nativeEffect),
+        delay_ms: DECENTRALIGHT_SCENE_LOOP_MS,
+        command_delay_ms: loopId === this._effectLoopId(scopeId, "prism") ? 0 : this._serverLoopCommandDelayMs(frames),
+      },
     });
-  }
-
-  _stopAllSceneLoops() {
-    Array.from(this.sceneLoops.entries()).forEach(([loopId, loop]) => this._clearSceneLoop(loopId, loop));
-    this._scheduleNotify(false);
-  }
-
-  _stopLoopsForMembers(members, exceptLoopId = null) {
-    const wanted = new Set(members || []);
-    if (!wanted.size) {
-      return;
-    }
-    Array.from(this.sceneLoops.entries()).forEach(([loopId, loop]) => {
-      if (loopId === exceptLoopId || !loop || !loop.memberSet) {
-        return;
-      }
-      const overlaps = Array.from(wanted).some((entityId) => loop.memberSet.has(entityId));
-      if (overlaps) {
-        this._clearSceneLoop(loopId, loop);
-      }
-    });
-  }
-
-  _stopOverlappingSceneLoops(scope, exceptLoopId = null) {
-    if (!scope) {
-      return;
-    }
-    this._stopLoopsForMembers(scope.members || [], exceptLoopId);
   }
 
   toggleSceneLoop(config, sceneConfig, options = {}) {
@@ -942,29 +1179,22 @@ class DecentralightPresentationStore {
     const scene = dlNormalizeSceneRecipe(sceneConfig);
     const scope = this.scopes.get(config.entity) || this._scopeFromConfig(config);
     const members = this._orderedSceneMembers(config, scope.members || [], options);
-    if (!members.length || members.length > DECENTRALIGHT_SCENE_LOOP_MAX_MEMBERS) {
+    if (!members.length) {
       return;
     }
+    const nativeSceneEffect = this._nativeSceneEffectMembers(config, scene, members);
+    const nativeEffectMemberSet = new Set(nativeSceneEffect.members);
+    const loopMembers = members.filter((entityId) => !nativeEffectMemberSet.has(entityId));
     const loopId = this._sceneLoopId(scope.id, scene.key || scene.name);
-    const active = this.sceneLoops.get(loopId);
-    if (active) {
-      this._clearSceneLoop(loopId, active);
-      this._scheduleNotify(false);
+    if (this._activePlayback(scope.id) === loopId) {
+      this.stopScopeSceneLoops(scope.id);
       return;
     }
-    this._stopSceneLoops(scope.id, loopId);
-    this._stopLoopsForMembers(members, loopId);
-    let phase = 0;
-    this.applyScene(config, sceneConfig, { ...options, phase, keepLoop: true, transition: DECENTRALIGHT_SCENE_LOOP_TRANSITION });
-    const timer = this._timerApi("setInterval")(() => {
-      phase += 1;
-      this.applyScene(config, sceneConfig, { ...options, phase, fromLoop: true, keepLoop: true, transition: DECENTRALIGHT_SCENE_LOOP_TRANSITION });
-    }, DECENTRALIGHT_SCENE_LOOP_MS);
-    const timeout = this._timerApi("setTimeout")(() => {
-      this._clearSceneLoop(loopId, this.sceneLoops.get(loopId));
-      this._scheduleNotify(false);
-    }, DECENTRALIGHT_SCENE_LOOP_MAX_MS);
-    this.sceneLoops.set(loopId, { timer, timeout, scopeId: scope.id, memberSet: new Set(members) });
+    const frames = this._sceneLoopFrames(config, scene, loopMembers, { ...options, transition: DECENTRALIGHT_SCENE_LOOP_TRANSITION });
+    this._startServerLoop(loopId, scope.id, frames, nativeSceneEffect.members);
+    this._markSelection(scope.id, {
+      type: "scene", key: this._selectionKey("scene", scene.key || scene.name), name: scene.name,
+    });
     this._scheduleNotify(false);
   }
 
@@ -973,36 +1203,66 @@ class DecentralightPresentationStore {
       return;
     }
     const wanted = dlEffectValue(value);
-    if (!dlEffectLoopAllowed(wanted)) {
+    if (!dlEffectAllowed(wanted)) {
       return;
     }
     const scope = this.scopes.get(config.entity) || this._scopeFromConfig(config);
     const rawMembers = dlUnique((members.length ? members : scope.members || [])
       .filter((entityId) => entityId && entityId.startsWith("light.")));
     const orderedMembers = this._orderedSceneMembers(config, rawMembers, options);
-    if (!orderedMembers.length || orderedMembers.length > DECENTRALIGHT_SCENE_LOOP_MAX_MEMBERS) {
+    if (!orderedMembers.length) {
       return;
     }
     const loopId = this._effectLoopId(scope.id, wanted);
-    const active = this.sceneLoops.get(loopId);
-    if (active) {
-      this._clearSceneLoop(loopId, active);
+    if (this._activePlayback(scope.id) === loopId) {
+      this.stopScopeSceneLoops(scope.id);
+      return;
+    }
+    this._playRoomEffect(config, scope.id, wanted, orderedMembers, options);
+  }
+
+  _playRoomEffect(config, scopeId, wanted, members, options, keepManualColors = false) {
+    if (wanted === "cosmos" && dlPlaybackScope(scopeId, this)) {
+      const sceneKey = this._effectLoopId(scopeId, wanted);
+      this._playbackCommand(scopeId, sceneKey, "decentralight_cosmos_control", { request: {
+        scope: dlPlaybackScope(scopeId, this), scene_key: sceneKey, colorloop_members: members, keep_manual_colors: keepManualColors,
+      } });
+      this._markSelection(scopeId, { type: "effect", key: this._selectionKey("effect", wanted), value: wanted, name: "Cosmos" });
       this._scheduleNotify(false);
       return;
     }
-    this._stopSceneLoops(scope.id, loopId);
-    this._stopLoopsForMembers(orderedMembers, loopId);
-    let phase = 0;
-    this.applyEffectToMembers(orderedMembers, wanted, scope.id, config, { ...options, phase, keepLoop: true, transition: DECENTRALIGHT_EFFECT_LOOP_TRANSITION });
-    const timer = this._timerApi("setInterval")(() => {
-      phase += 1;
-      this.applyEffectToMembers(orderedMembers, wanted, scope.id, config, { ...options, phase, fromLoop: true, keepLoop: true, transition: DECENTRALIGHT_EFFECT_LOOP_TRANSITION });
-    }, DECENTRALIGHT_SCENE_LOOP_MS);
-    const timeout = this._timerApi("setTimeout")(() => {
-      this._clearSceneLoop(loopId, this.sceneLoops.get(loopId));
-      this._scheduleNotify(false);
-    }, DECENTRALIGHT_SCENE_LOOP_MAX_MS);
-    this.sceneLoops.set(loopId, { timer, timeout, scopeId: scope.id, memberSet: new Set(orderedMembers) });
+    const variation = dlFlameVariation(wanted);
+    const effect = variation?.base || wanted;
+    if (variation) {
+      config = { ...config, native_effect_parameters: { [effect]: dlFlameSettings(config, effect, variation.colors[0]) } };
+    }
+    const native = DECENTRALIGHT_NATIVE_FIRST_EFFECTS.has(effect) && !!dlPlaybackScope(scopeId);
+    const awaitingList = id => {
+      const lamp = this.hass.states[id];
+      return (variation || effect === "colorloop") &&
+        (lamp?.attributes.effect_list == null || (lamp.state === "off" && !lamp.attributes.effect_list.length));
+    };
+    const nativeMembers = native ? members.filter(id => dlMaySupportEffect(this.hass.states[id], effect, config) ||
+      awaitingList(id)) : [];
+    const nativeSet = new Set(nativeMembers);
+    const provisional = new Set(nativeMembers.filter(id => !this.hass.states[id] ||
+      ["unknown", "unavailable"].includes(this.hass.states[id].state) ||
+      awaitingList(id)));
+    const nativeOnly = DECENTRALIGHT_NATIVE_ONLY_EFFECTS.has(effect);
+    const simulated = nativeOnly ? [] : members.filter(id =>
+      (!nativeSet.has(id) || provisional.has(id)) &&
+      (effect !== "colorloop" || provisional.has(id) || this._lightSupportsColor(id)));
+    if (!nativeMembers.length && !simulated.length) return;
+    const frames = simulated.length ? this._effectLoopFrames(config, effect, simulated,
+      { ...options, provisional, transition: DECENTRALIGHT_EFFECT_LOOP_TRANSITION }) : [{ commands: [] }];
+    for (const frame of frames) {
+      for (const command of frame.commands) {
+        if (provisional.has(command.entity_id)) command.fallback_for = wanted;
+      }
+    }
+    this._startServerLoop(this._effectLoopId(scopeId, wanted), scopeId, frames, nativeMembers,
+      keepManualColors, nativeMembers.length ? effect : null, config);
+    this._markSelection(scopeId, { type: "effect", key: this._selectionKey("effect", wanted), value: wanted, name: dlTitle(wanted) });
     this._scheduleNotify(false);
   }
 
@@ -1021,6 +1281,7 @@ class DecentralightPresentationStore {
       return;
     }
     this.hass = hass;
+    this._refreshDynamicMembers();
     const now = Date.now();
     // Watchdog: if a brightness gesture never received its pointerup (the HA
     // mobile webview can drop pointer events during scroll negotiation), the
@@ -1030,6 +1291,15 @@ class DecentralightPresentationStore {
     if (this.activeGesture && now - (this.activeGesture.startedAt || 0) > DECENTRALIGHT_GESTURE_MAX_MS) {
       this.activeGesture = null;
     }
+    // Keep a released gesture's last queued move subject to subsequent HA power updates.
+    const gestures = new Set([...this.pendingSliderCalls.values()].map(call => call.gesture));
+    if (this.activeGesture) gestures.add(this.activeGesture);
+    for (const gesture of gestures) {
+      const members = new Set(this._sliderMembers(this.scopes.get(gesture.scopeId)));
+      for (const id of gesture.startLevels.keys()) {
+        if (!members.has(id) || this._sliderLevel(id) === null) gesture.startLevels.delete(id);
+      }
+    }
     let changed = false;
     this._allKnownMembers().forEach((entityId) => {
       // Echo-vs-external: a held member is suppressed until HA confirms the
@@ -1037,6 +1307,15 @@ class DecentralightPresentationStore {
       // its safety ceiling first, keep the commanded optimistic value and ignore
       // pre-command HA echoes rather than reintroducing stale partial averages.
       const memberHold = this.localHoldByEntity.get(entityId);
+      if (this._sliderLevel(entityId) === null) {
+        if (memberHold?.slider) {
+          this.localHoldByEntity.delete(entityId);
+          this.memberCommandByEntity.delete(entityId);
+          this.ignoreBeforeByEntity.delete(entityId);
+          changed = this._readMemberFromHass(entityId) || changed;
+          return;
+        }
+      }
       if (memberHold) {
         if (this._memberConfirmsCommand(entityId)) {
           this.localHoldByEntity.delete(entityId);
@@ -1131,6 +1410,16 @@ class DecentralightPresentationStore {
     const state = this.hass && this.hass.states[entityId];
     const updatedAt = state ? Date.parse(state.last_updated || state.last_changed || "") : NaN;
     return Number.isFinite(updatedAt) ? updatedAt : 0;
+  }
+
+  _ignoreScopeDisplayEchoes(scopeIds) {
+    dlUnique(scopeIds).forEach((scopeId) => {
+      const scope = this.scopes.get(scopeId);
+      const baseline = scope && scope.displayEntity ? this._haUpdatedAt(scope.displayEntity) : 0;
+      if (baseline > 0) {
+        this.ignoreBeforeByEntity.set(scope.displayEntity, baseline);
+      }
+    });
   }
 
   _ignoreStaleState(entityId) {
@@ -1248,7 +1537,7 @@ class DecentralightPresentationStore {
     };
   }
 
-  beginBrightness(scopeId, percent) {
+  beginBrightness(scopeId) {
     const scope = this.scopes.get(scopeId);
     if (!scope) {
       return false;
@@ -1256,30 +1545,34 @@ class DecentralightPresentationStore {
     if (this.activeGesture && this.activeGesture.scopeId !== scopeId) {
       return false;
     }
-    const captured = this._brightnessTargets(scope);
-    this._stopOverlappingSceneLoops(scope);
-    const zoneControl = DECENTRALIGHT_ZONE_CONTROL_TARGETS.has(scope.memberGroup || scope.controlTarget);
-    const frozenScopes = new Set(this._affectedScopeIds(captured.targetMembers));
+    const startLevels = new Map();
+    for (const id of this._sliderMembers(scope)) {
+      const raw = this._sliderLevel(id);
+      if (raw !== null) {
+        const hold = this.localHoldByEntity.get(id);
+        startLevels.set(id, hold?.slider && hold.until > Date.now() ? hold.slider : raw);
+      }
+    }
+    if (!startLevels.size) return false;
+    const members = [...startLevels.keys()];
+    const zoneControl = Boolean(scope.isZone);
+    const frozenScopes = new Set(this._affectedScopeIds(members));
     this._zonePeerScopeIds(scope).forEach((peerScopeId) => frozenScopes.add(peerScopeId));
     this.activeGesture = {
       type: "brightness",
       scopeId,
-      targetMembers: captured.targetMembers,
-      serviceTargets: captured.serviceTargets,
+      startLevels,
+      startPercent: dlAverage([...startLevels.values()].map(raw => dlBrightnessToPercent(raw, 1))),
       frozenScopes,
-      percent: dlClamp(Math.round(percent), 1, 100),
       generation: this._nextCommandGeneration(),
       lastCommitAt: 0,
       startedAt: Date.now(),
       zoneControl,
       commitTimer: 0,
     };
-    this._holdGesture(this.activeGesture);
-    if (zoneControl) {
-      this._applyBrightnessTransaction(scopeId, captured.targetMembers, percent, false);
-    } else {
-      this.updateBrightness(scopeId, percent, true);
-    }
+    this.activeGesture.percent = this.activeGesture.startPercent;
+    // Each new gesture may correct a stale lamp report, even at the displayed level.
+    this.activeGesture.lastSentPercent = null;
     return true;
   }
 
@@ -1291,8 +1584,7 @@ class DecentralightPresentationStore {
     const nextPercent = dlClamp(Math.round(percent), 1, 100);
     gesture.percent = nextPercent;
     gesture.startedAt = Date.now();
-    this._holdGesture(gesture);
-    this._applyBrightnessTransaction(scopeId, gesture.targetMembers, nextPercent, false);
+    this._previewSlider(gesture);
     this._commitBrightness(gesture, immediate);
   }
 
@@ -1302,11 +1594,9 @@ class DecentralightPresentationStore {
       return;
     }
     const finalPercent = dlClamp(Math.round(percent ?? gesture.percent), 1, 100);
-    gesture.percent = finalPercent;
-    this._holdGesture(gesture);
-    this._applyBrightnessTransaction(scopeId, gesture.targetMembers, finalPercent, true);
-    this._commitBrightness(gesture, true);
+    this.updateBrightness(scopeId, finalPercent, true);
     this.activeGesture = null;
+    this._applyGraphToAffectedScopes([...gesture.startLevels.keys()]);
     this._scheduleNotify(false);
   }
 
@@ -1318,7 +1608,6 @@ class DecentralightPresentationStore {
     const current = this.state(scopeId);
     const nextOn = !(current && current.on);
     const members = scope.members.length ? scope.members : [scope.controlTarget];
-    this._stopOverlappingSceneLoops(scope);
     const brightness = current && current.brightness ? current.brightness : 100;
     const generation = this._nextCommandGeneration();
     members.forEach((entityId) => {
@@ -1340,7 +1629,18 @@ class DecentralightPresentationStore {
       this.memberState.set(entityId, next);
     });
     const affectedScopeIds = this._affectedScopeIds(members);
+    this._ignoreScopeDisplayEchoes(affectedScopeIds);
     this._applyGraphToAffectedScopes(members);
+    this._holdLocal(members, [], {
+      fixedEntities: true,
+      fallbackState: {
+        on: nextOn,
+        brightness,
+        rgb: current && current.rgb ? current.rgb : [103, 124, 255],
+      },
+      generation,
+      sourceScopeId: scope.id,
+    });
     this._holdAffectedScopeDisplays(members, affectedScopeIds);
     this._callService("light", nextOn ? "turn_on" : "turn_off", {
       entity_id: scope.controlTarget,
@@ -1348,7 +1648,9 @@ class DecentralightPresentationStore {
   }
 
   setLightBrightness(entityId, percent) {
-    this._stopLoopsForMembers([entityId]);
+    if (this._sliderLevel(entityId) === null) return;
+    const scope = [...this.scopes.values()].find(s => this._sliderMembers(s).includes(entityId));
+    if (!scope) return;
     const brightness = dlClamp(Math.round(percent), 1, 100);
     const previous = this.memberState.get(entityId) || {};
     const generation = this._nextCommandGeneration();
@@ -1366,14 +1668,22 @@ class DecentralightPresentationStore {
     this._holdLocal([entityId], affectedScopeIds);
     this._applyGraphToAffectedScopes([entityId]);
     this._holdAffectedScopeDisplays([entityId], affectedScopeIds);
-    this._callService("light", "turn_on", {
-      entity_id: entityId,
-      brightness: dlPercentToBrightness(brightness),
-    });
+    if (this.hass?.states?.["script.decentralight_room_slider_brightness"]) {
+      this._callService("script", "decentralight_room_slider_brightness", {
+        room_group: scope.memberGroup,
+        levels: [{ entity_id: entityId, brightness: dlPercentToBrightness(brightness) }],
+      });
+    } else {
+      this._callService("light", "turn_on", {
+        entity_id: entityId,
+        brightness: dlPercentToBrightness(brightness),
+        transition: 0,
+      });
+    }
   }
 
   setLightColor(entityId, rgb) {
-    this._stopLoopsForMembers([entityId]);
+    if (!this._lampOn(entityId)) return;
     const color = dlSafeRgb(rgb);
     const previous = this.memberState.get(entityId) || {};
     const generation = this._nextCommandGeneration();
@@ -1391,17 +1701,17 @@ class DecentralightPresentationStore {
     this._holdLocal([entityId], affectedScopeIds);
     this._applyGraphToAffectedScopes([entityId]);
     this._holdAffectedScopeDisplays([entityId], affectedScopeIds);
-    this._callService("light", "turn_on", {
-      entity_id: entityId,
-      rgb_color: color,
-    });
+    if (this.hass?.states?.["script.decentralight_scene_lamp_adjust"]) {
+      this._callService("script", "decentralight_scene_lamp_adjust", { lamp: entityId, manual_color: true, look: { rgb_color: color } });
+    } else {
+      this._callService("light", "turn_on", { entity_id: entityId, rgb_color: color, transition: 0 });
+    }
   }
 
   toggleLight(entityId) {
     if (!entityId) {
       return;
     }
-    this._stopLoopsForMembers([entityId]);
     const current = this.memberState.get(entityId);
     const nextOn = !(current && current.on);
     const generation = this._nextCommandGeneration();
@@ -1425,7 +1735,7 @@ class DecentralightPresentationStore {
   }
 
   setLightTemperature(entityId, kelvin) {
-    this._stopLoopsForMembers([entityId]);
+    if (!this._lampOn(entityId)) return;
     const temperature = dlClamp(Math.round(kelvin), 2000, 6500);
     const rgb = dlKelvinToRgb(temperature);
     const previous = this.memberState.get(entityId) || {};
@@ -1445,81 +1755,38 @@ class DecentralightPresentationStore {
     this._holdLocal([entityId], affectedScopeIds);
     this._applyGraphToAffectedScopes([entityId]);
     this._holdAffectedScopeDisplays([entityId], affectedScopeIds);
-    this._callService("light", "turn_on", {
-      entity_id: entityId,
-      color_temp_kelvin: temperature,
-    });
+    if (this.hass?.states?.["script.decentralight_scene_lamp_adjust"]) {
+      this._callService("script", "decentralight_scene_lamp_adjust", { lamp: entityId, manual_color: true, look: { color_temp_kelvin: temperature } });
+    } else {
+      this._callService("light", "turn_on", { entity_id: entityId, color_temp_kelvin: temperature, transition: 0 });
+    }
   }
 
-  applyScene(config, sceneConfig, options = {}) {
-    if (!sceneConfig || !this.hass) {
-      return;
-    }
+  selectScene(config, sceneConfig, options = {}) {
+    if (!config || !sceneConfig || !this.hass) return;
     const scene = dlNormalizeSceneRecipe(sceneConfig);
-    const scope = this.scopes.get(config.entity) || this._scopeFromConfig(config);
-    const members = scope.members.length
-      ? scope.members
-      : dlNormalizeEntityList(config.effect_targets).filter((entityId) => entityId.startsWith("light."));
-    if (!members.length) {
-      return;
+    if (!this.isSceneLoopActive(config.entity, scene.key)) {
+      this.toggleSceneLoop(config, sceneConfig, options);
     }
-    if (!options.fromLoop && !options.keepLoop) {
-      this._stopOverlappingSceneLoops(scope);
+  }
+
+  reapplySceneLayout(config, sceneConfig, options) {
+    const scene = dlNormalizeSceneRecipe(sceneConfig);
+    const scope = this.scopes.get(config.entity);
+    if (!scope) return;
+    const { members: native } = this._nativeSceneEffectMembers(config, scene, scope.members);
+    const regular = scope.members.filter(id => !native.includes(id));
+    const loopId = this._sceneLoopId(scope.id, scene.key);
+    if (this.isSceneLoopActive(scope.id, scene.key)) {
+      const frames = this._sceneLoopFrames(config, scene, regular, options);
+      this._startServerLoop(loopId, scope.id, frames, native, true);
+    } else {
+      if (!["galaxy", "tropical twilight", "savanna sunset"].includes(scene.key)) for (const cmd of this._sceneLoopFrameCommands(config, scene, regular, 0, options)) {
+        if (cmd.mode !== "brightness" && this._lampOn(cmd.entity_id)) {
+          this._callService("script", "decentralight_scene_lamp_adjust", { lamp: cmd.entity_id, look: cmd });
+        }
+      }
     }
-    const orderedMembers = this._orderedSceneMembers(config, members, options);
-    const colorByEntity = this._sceneRgbByEntity(config, scene, orderedMembers, options);
-    const generation = this._nextCommandGeneration();
-    const groups = new Map();
-    orderedMembers.forEach((entityId) => {
-      const supportsColor = this._lightSupportsColor(entityId);
-      const supportsColorTemp = !supportsColor && this._lightSupportsColorTemp(entityId);
-      const rgb = supportsColor ? (colorByEntity.get(entityId) || dlKelvinToRgb(scene.colorTempKelvin)) : dlKelvinToRgb(scene.colorTempKelvin);
-      const previous = this.memberState.get(entityId) || {};
-      const next = {
-        ...previous,
-        on: true,
-        brightness: scene.brightnessPct,
-        lastOnBrightness: scene.brightnessPct,
-        rgb,
-        colorTempKelvin: supportsColorTemp ? scene.colorTempKelvin : previous.colorTempKelvin,
-        unavailable: false,
-      };
-      this._recordMemberCommand(entityId, generation, scope.id, next, {
-        compareRgb: supportsColor,
-        compareColorTemp: supportsColorTemp,
-      });
-      this.memberState.set(entityId, next);
-      const data = {
-        brightness_pct: scene.brightnessPct,
-        transition: scene.transition,
-      };
-      if (supportsColor) {
-        data.rgb_color = rgb;
-      } else if (supportsColorTemp) {
-        data.color_temp_kelvin = scene.colorTempKelvin;
-      }
-      const key = JSON.stringify(data);
-      if (!groups.has(key)) {
-        groups.set(key, { data, entityIds: [] });
-      }
-      groups.get(key).entityIds.push(entityId);
-    });
-    const affectedScopeIds = this._affectedScopeIds(orderedMembers);
-    this._holdLocal(orderedMembers.concat([scope.controlTarget, scope.displayEntity]), affectedScopeIds);
-    this._applyGraphToAffectedScopes(orderedMembers);
-    this._holdAffectedScopeDisplays(orderedMembers, affectedScopeIds);
-    groups.forEach((group) => {
-      this._callService("light", "turn_on", {
-        entity_id: group.entityIds,
-        ...group.data,
-        transition: options.transition ?? group.data.transition,
-      });
-    });
-    this._markSelection(scope.id, {
-      type: "scene",
-      key: this._selectionKey("scene", scene.key || scene.name),
-      name: scene.name,
-    });
   }
 
   _orderedSceneMembers(config, members, options = {}) {
@@ -1595,8 +1862,7 @@ class DecentralightPresentationStore {
       return result;
     }
     if (scene.spread === "wheel") {
-      const start = Math.abs(dlHash(scene.key || scene.name || "scene")) % 360;
-      const phaseShift = members.length ? ((phase % members.length) * 360 / members.length) : 0;
+      const start = dlWheelStart(scene, phase);
       const angleByEntity = dlWheelAnglesByEntity(members, positions);
       members.forEach((entityId, index) => {
         const position = positions.get(entityId) || dlDefaultMapPosition(index, members.length);
@@ -1606,7 +1872,7 @@ class DecentralightPresentationStore {
           : (dlMapAngle(position) * 180 / Math.PI);
         const heightShift = (dlMapValue(position, "z") - 50) * 0.72;
         const saturation = dlClamp(0.5 + (radius * 0.28), 0.5, 0.78);
-        result.set(entityId, dlHsvToRgb(start + angleDegrees + heightShift + phaseShift, saturation, 1));
+        result.set(entityId, dlHsvToRgb(start + angleDegrees + heightShift, saturation, 1));
       });
       return result;
     }
@@ -1614,10 +1880,12 @@ class DecentralightPresentationStore {
       const rgb = dlHexToRgb(color);
       return rotating ? dlLiftRgb(rgb) : rgb;
     });
-    const indexByEntity = dlSpatialPaletteIndexes(members, positions, palette.length, phase);
+    // Assign the saved room layout once. Rotating the assignment during scoring changes lamp order.
+    const stable = rotating && dlSmoothRoomScene(config.entity, scene.key);
+    const indexByEntity = dlSpatialPaletteIndexes(members, positions, palette.length, stable ? 0 : phase);
     members.forEach((entityId, index) => {
       const paletteIndex = indexByEntity.has(entityId) ? indexByEntity.get(entityId) : index % palette.length;
-      result.set(entityId, palette[paletteIndex % palette.length].slice());
+      result.set(entityId, palette[(paletteIndex + (stable ? phase : 0)) % palette.length].slice());
     });
     return result;
   }
@@ -1625,10 +1893,10 @@ class DecentralightPresentationStore {
   _sceneRgbColors(scene, memberCount, phase = 0, rotating = false) {
     const count = Math.max(1, memberCount || scene.colors.length || 1);
     if (scene.spread === "wheel") {
-      const start = Math.abs(dlHash(scene.key || scene.name || "scene")) % 360;
+      const start = dlWheelStart(scene, phase);
       return Array.from({ length: count }, (_, index) => {
-        const dl = start + (((index + phase) % count) * 360 / count);
-        return dlHsvToRgb(dl, 0.55, 1);
+        const colorAngle = start + index * 360 / count;
+        return dlHsvToRgb(colorAngle, 0.55, 1);
       });
     }
     const colors = scene.colors.map((color) => dlHexToRgb(color));
@@ -1661,7 +1929,7 @@ class DecentralightPresentationStore {
       || Number.isFinite(Number(attributes.max_color_temp_kelvin));
   }
 
-  applyBasePreset(config) {
+  async applyBasePreset(config) {
     if (!config || !this.hass) {
       return;
     }
@@ -1670,10 +1938,9 @@ class DecentralightPresentationStore {
       return;
     }
     const scope = this.scopes.get(config.entity) || this._scopeFromConfig(config);
-    this._stopOverlappingSceneLoops(scope);
-    const members = scope.members.length
-      ? scope.members
-      : dlNormalizeEntityList(config.effect_targets).filter((entityId) => entityId.startsWith("light."));
+    const stopping = this.stopScopeSceneLoops(scope.id);
+    if (stopping) await stopping;
+    const members = this._sliderMembers(scope).filter(id => this._sliderLevel(id) !== null);
     const rgb = dlKelvinToRgb(preset.colorTempKelvin);
     const generation = this._nextCommandGeneration();
     const colorTempMembers = [];
@@ -1698,17 +1965,14 @@ class DecentralightPresentationStore {
     const affectedScopeIds = this._affectedScopeIds(members);
     this._applyGraphToAffectedScopes(members);
     this._holdAffectedScopeDisplays(members, affectedScopeIds);
-    this._callService("light", "turn_on", {
-      entity_id: scope.controlTarget,
-      brightness_pct: preset.brightnessPct,
-      transition: 0,
-    });
-    if (colorTempMembers.length) {
-      this._callService("light", "turn_on", {
-        entity_id: colorTempMembers,
-        color_temp_kelvin: preset.colorTempKelvin,
-        transition: 0,
+    if (members.length) {
+      this._callService("script", "decentralight_room_slider_brightness", {
+        room_group: scope.memberGroup,
+        levels: members.map(entity_id => ({ entity_id, brightness: dlPercentToBrightness(preset.brightnessPct) })),
       });
+    }
+    for (const lamp of colorTempMembers) {
+      this._callService("script", "decentralight_scene_lamp_adjust", { static_scope: dlPlaybackScope(scope.id), lamp, look: { color_temp_kelvin: preset.colorTempKelvin } });
     }
     this._markSelection(scope.id, {
       type: "base",
@@ -1717,183 +1981,87 @@ class DecentralightPresentationStore {
     });
   }
 
-  applyEffect(entityId, value) {
-    if (!entityId || !value) {
+  applyEffect(entityId, value, lamp = entityId, staticScope = null, config = null) {
+    const cosmos = dlEffectValue(value) === "cosmos";
+    const adjust = data => cosmos ? this._callService("script", "decentralight_cosmos_control", { request: data })
+      : this._callService("script", "decentralight_scene_lamp_adjust", data);
+    if (cosmos && this.individualCosmosActive(lamp)) {
+      adjust({ lamp, pause_solo_cosmos: true, look: {} });
       return;
     }
+    if (dlEffectValue(value) === "enchant" && this.individualEnchantActive(lamp)) {
+      this._callService("script", "decentralight_scene_lamp_adjust", { lamp, pause_individual_enchant: true });
+      return;
+    }
+    if (!value || !this._lampOn(lamp)) return;
+    const scopeData = { ...dlNativeEffectSettings(config, value), ...(staticScope ? { static_scope: staticScope } : {}) };
     if (entityId.startsWith("select.")) {
-      this._callService("select", "select_option", {
-        entity_id: entityId,
-        option: value,
-      });
+      adjust({ ...scopeData, lamp, effect_select: entityId, option: value });
       return;
     }
-    this._stopLoopsForMembers([entityId]);
-    const previous = this.memberState.get(entityId) || {};
-    const generation = this._nextCommandGeneration();
-    const next = {
-      ...previous,
-      on: true,
-      brightness: previous.brightness || previous.lastOnBrightness || 100,
-      lastOnBrightness: previous.lastOnBrightness || previous.brightness || 100,
-      rgb: previous.rgb || [103, 124, 255],
-      unavailable: false,
-    };
-    this._recordMemberCommand(entityId, generation, null, next);
-    this.memberState.set(entityId, next);
-    const affectedScopeIds = this._affectedScopeIds([entityId]);
-    this._holdLocal([entityId], affectedScopeIds);
-    this._applyGraphToAffectedScopes([entityId]);
-    this._holdAffectedScopeDisplays([entityId], affectedScopeIds);
-    this._callService("light", "turn_on", {
-      entity_id: entityId,
-      effect: value,
-    });
+    const options = this.hass.states[lamp].attributes.effect_list || [];
+    const effect = cosmos && this._lightSupportsColor(lamp) ? "cosmos" :
+      options.find(option => dlEffectValue(option) === dlEffectValue(value));
+    if (effect) adjust({ ...scopeData, lamp, manual_color: true, look: { effect } });
   }
 
-  applyEffectToMembers(members, value, sourceScopeId = null, config = null, options = {}) {
-    if (!value || !this.hass) {
-      return;
-    }
-    const rawMembers = dlUnique((members || []).filter((entityId) => entityId && entityId.startsWith("light.")));
-    const orderedMembers = config ? this._orderedSceneMembers(config, rawMembers, options) : rawMembers;
-    if (!options.fromLoop && !options.keepLoop) {
-      this._stopLoopsForMembers(orderedMembers);
-    }
+  individualEnchantActive(lamp) {
+    return !!this.hass?.states["group.decentralight_individual_native_enchant"]?.attributes.entity_id?.includes(lamp);
+  }
+
+  individualCosmosActive(lamp) {
+    const states = this.hass?.states || {};
+    const marker = states["group.decentralight_effect_" + lamp.split(".")[1]]?.attributes.friendly_name || "";
+    return marker.startsWith("individual:cosmos|") && states[lamp]?.state === "on" &&
+      states["script.decentralight_individual_cosmos"]?.state === "on" &&
+      Date.parse(marker.split("|")[2]) === Date.parse(states[lamp].last_changed);
+  }
+
+  async applyEffectToMembers(members, value, sourceScopeId = null, config = null, options = {}) {
+    if (!value || !this.hass) return;
+    const lights = dlUnique((members || []).filter(id => id?.startsWith("light.")));
+    const ordered = config ? this._orderedSceneMembers(config, lights, options) : lights;
+    if (!ordered.length) return;
     const wanted = dlEffectValue(value);
-
-    if (sourceScopeId) {
-      if (!orderedMembers.length) {
-        return;
+    if (sourceScopeId && this.isEffectLoopActive(sourceScopeId, wanted)) {
+      if (options.refreshLayout) {
+        this._playRoomEffect(config, sourceScopeId, wanted, ordered, options, true);
       }
-      if (dlEffectUsesNativeDefault(wanted)) {
-        const supporting = this._applyNativeEffectToMembers(orderedMembers, wanted, sourceScopeId);
-        if (supporting.length) {
-          this._markSelection(sourceScopeId, {
-            type: "effect",
-            key: this._selectionKey("effect", wanted),
-            value: wanted,
-            name: dlTitle(wanted),
-          });
-        }
-        return;
-      }
-      const colorByEntity = this._effectRgbByEntity(config, wanted, orderedMembers, options);
-      const generation = this._nextCommandGeneration();
-      const groups = new Map();
-      orderedMembers.forEach((entityId, index) => {
-        const supportsColor = this._lightSupportsColor(entityId);
-        const supportsColorTemp = !supportsColor && this._lightSupportsColorTemp(entityId);
-        const previous = this.memberState.get(entityId) || {};
-        const brightnessPct = dlClamp(
-          Math.round(previous.brightness || previous.lastOnBrightness || 74),
-          DECENTRALIGHT_EFFECT_BRIGHTNESS_FLOOR,
-          100,
-        );
-        const rgb = supportsColor ? (colorByEntity.get(entityId) || dlKelvinToRgb(3600)) : dlKelvinToRgb(3600);
-        const next = {
-          ...previous,
-          on: true,
-          brightness: brightnessPct,
-          lastOnBrightness: brightnessPct,
-          rgb,
-          colorTempKelvin: supportsColorTemp ? 3600 : previous.colorTempKelvin,
-          unavailable: false,
-        };
-        this._recordMemberCommand(entityId, generation, sourceScopeId, next, {
-          compareRgb: supportsColor,
-          compareColorTemp: supportsColorTemp,
-        });
-        this.memberState.set(entityId, next);
-        const data = {
-          brightness_pct: brightnessPct,
-          transition: options.transition ?? DECENTRALIGHT_EFFECT_LOOP_TRANSITION,
-        };
-        if (supportsColor) {
-          data.rgb_color = rgb;
-        } else if (supportsColorTemp) {
-          data.color_temp_kelvin = 3600;
-        }
-        const key = JSON.stringify(data);
-        if (!groups.has(key)) {
-          groups.set(key, { data, entityIds: [] });
-        }
-        groups.get(key).entityIds.push(entityId);
-      });
-      const affectedScopeIds = this._affectedScopeIds(orderedMembers);
-      this._holdLocal(orderedMembers, affectedScopeIds);
-      this._applyGraphToAffectedScopes(orderedMembers);
-      this._holdAffectedScopeDisplays(orderedMembers, affectedScopeIds);
-      groups.forEach((group) => {
-        this._callService("light", "turn_on", {
-          entity_id: group.entityIds,
-          ...group.data,
-        });
-      });
-      this._markSelection(sourceScopeId, {
-        type: "effect",
-        key: this._selectionKey("effect", wanted),
-        value: wanted,
-        name: dlTitle(wanted),
-      });
       return;
     }
-
-    this._applyNativeEffectToMembers(orderedMembers, wanted);
-  }
-
-  _applyNativeEffectToMembers(orderedMembers, wanted, sourceScopeId = null) {
-    // Fan the effect out only to members whose live effect_list supports it, and
-    // group them by their own exact effect token so each device gets the casing
-    // from its own effect_list rather than one bulb's token forced onto all.
-    const byToken = new Map();
-    orderedMembers.forEach((entityId) => {
-      const state = this.hass.states[entityId];
-      const list = (state && state.attributes && state.attributes.effect_list) || [];
-      const match = list.find((option) => String(option).toLowerCase() === wanted);
-      if (!match) {
-        return;
-      }
-      if (!byToken.has(match)) {
-        byToken.set(match, []);
-      }
-      byToken.get(match).push(entityId);
-    });
-    if (!byToken.size) {
-      return [];
+    if (dlPlaybackScope(sourceScopeId) && (wanted === "cosmos" || DECENTRALIGHT_NATIVE_FIRST_EFFECTS.has(wanted) || dlFlameVariation(wanted))) {
+      this._playRoomEffect(config, sourceScopeId, wanted, ordered, options);
+      return;
     }
-    const supporting = [];
-    const generation = this._nextCommandGeneration();
-    byToken.forEach((ids) => ids.forEach((entityId) => supporting.push(entityId)));
-    supporting.forEach((entityId) => {
-      const previous = this.memberState.get(entityId) || {};
-      const next = {
-        ...previous,
-        on: true,
-        brightness: previous.brightness || previous.lastOnBrightness || 100,
-        lastOnBrightness: previous.lastOnBrightness || previous.brightness || 100,
-        rgb: previous.rgb || [103, 124, 255],
-        unavailable: false,
-      };
-      this._recordMemberCommand(entityId, generation, sourceScopeId, next);
-      this.memberState.set(entityId, next);
-    });
-    const affectedScopeIds = this._affectedScopeIds(supporting);
-    this._holdLocal(supporting, affectedScopeIds);
-    this._applyGraphToAffectedScopes(supporting);
-    this._holdAffectedScopeDisplays(supporting, affectedScopeIds);
-    byToken.forEach((ids, token) => {
-      this._callService("light", "turn_on", {
-        entity_id: ids,
-        effect: token,
-      });
-    });
-    return supporting;
+    const stopping = sourceScopeId && this.stopScopeSceneLoops(sourceScopeId);
+    if (stopping) await stopping;
+    if (!sourceScopeId || DECENTRALIGHT_NATIVE_ONLY_EFFECTS.has(wanted)) {
+      for (const id of ordered) this.applyEffect(id, wanted, id, dlPlaybackScope(sourceScopeId), config);
+    } else {
+      const commands = this._effectLoopFrameCommands(config, wanted, ordered, 0, options);
+      for (const look of commands) {
+        if (look.mode !== "brightness" && this._lampOn(look.entity_id)) {
+          this._callService("script", "decentralight_scene_lamp_adjust", { static_scope: dlPlaybackScope(sourceScopeId), lamp: look.entity_id, look });
+        }
+      }
+    }
+    if (sourceScopeId) {
+      this._markSelection(sourceScopeId, { type: "effect", key: this._selectionKey("effect", wanted), value: wanted, name: dlTitle(wanted) });
+    }
   }
 
   _effectRgbByEntity(config, value, members, options = {}) {
     const result = new Map();
     const phase = Math.round(Number(options.phase) || 0);
+    if (value === "colorloop") {
+      members.forEach((id, index) => result.set(id,
+        dlHsvToRgb(360 * (phase / DECENTRALIGHT_SERVER_LOOP_FRAME_COUNT + index / members.length), 0.85, 1)));
+      return result;
+    }
+    if (value === "prism") {
+      const [roomColor] = dlEffectRgbColors(value, 1, phase);
+      return new Map(members.map(entityId => [entityId, roomColor]));
+    }
     const positions = config ? this._mapPositionsForConfig(config, members, options) : null;
     if (!positions) {
       const colors = dlEffectRgbColors(value, members.length, phase);
@@ -1915,22 +2083,52 @@ class DecentralightPresentationStore {
     const memberGroup = config.group_entity || config.entity;
     const controlTarget = config.command_entity || config.group_entity || config.entity;
     const configuredLights = dlNormalizeEntityList(config.lights);
-    const members = dlUnique(DECENTRALIGHT_GROUP_MEMBERS[memberGroup] || configuredLights || []);
+    const liveGroupMembers = dlNormalizeEntityList(
+      this.hass?.states?.[memberGroup]?.attributes?.entity_id
+      || this.hass?.states?.[controlTarget]?.attributes?.entity_id
+    );
+    const members = dlUnique(configuredLights.length ? configuredLights : liveGroupMembers);
     const fallbackMembers = members.length ? members : (controlTarget && controlTarget.startsWith("light.") ? [controlTarget] : []);
+    const isZone = Boolean(config.is_zone) || (Array.isArray(config.area_id) && config.area_id.length > 1);
     return {
       id: config.entity,
       displayEntity: config.entity,
       controlTarget,
       memberGroup,
+      configuredLights,
       members: fallbackMembers,
+      playbackScope: dlPlaybackScope(config, this),
+      isZone,
+      gradientStrips: dlNormalizeEntityList(config.gradient_strips),
       name: config.name || config.entity,
       icon: config.icon || "mdi:lightbulb",
     };
   }
 
+  _refreshDynamicMembers() {
+    if (!this.hass) {
+      return;
+    }
+    this.scopes.forEach((scope) => {
+      if (scope.configuredLights && scope.configuredLights.length) {
+        return;
+      }
+      const live = dlNormalizeEntityList(
+        this.hass.states?.[scope.memberGroup]?.attributes?.entity_id
+        || this.hass.states?.[scope.controlTarget]?.attributes?.entity_id
+      );
+      if (live.length) {
+        scope.members = dlUnique(live);
+      }
+    });
+  }
+
   _allKnownMembers() {
     const members = new Set();
-    this.scopes.forEach((scope) => scope.members.forEach((entityId) => members.add(entityId)));
+    for (const scope of this.scopes.values()) {
+      scope.members.forEach(id => members.add(id));
+      this._sliderMembers(scope).forEach(id => members.add(id));
+    }
     return Array.from(members);
   }
 
@@ -1942,7 +2140,9 @@ class DecentralightPresentationStore {
     const previous = this.memberState.get(entityId);
     const attributes = state.attributes || {};
     const on = state.state === "on";
-    const brightness = dlBrightnessToPercent(attributes.brightness, previous ? previous.brightness : 100);
+    const level = this._enchantSliderLevel(entityId) ?? attributes.brightness;
+    const brightness = on && level === 0 ? 1
+      : dlBrightnessToPercent(level, previous ? previous.brightness : 100);
     const reportedColorTempKelvin = Number(attributes.color_temp_kelvin);
     const hasReportedColorTemp = Number.isFinite(reportedColorTempKelvin);
     const hasReportedRgb = Array.isArray(attributes.rgb_color);
@@ -2016,12 +2216,19 @@ class DecentralightPresentationStore {
     const previous = this.displayStateByScope.get(scope.id);
     const memberStates = scope.members.map((entityId) => this.memberState.get(entityId)).filter(Boolean);
     const onMembers = memberStates.filter((state) => state.on && !state.unavailable);
-    const compositeState = this.hass && this.hass.states[scope.displayEntity];
+    const compositeState = this._ignoreStaleState(scope.displayEntity)
+      ? null
+      : this.hass && this.hass.states[scope.displayEntity];
     const compositeAttrs = (compositeState && compositeState.attributes) || {};
     const compositeOn = compositeState && compositeState.state === "on";
     const on = onMembers.length > 0 || compositeOn;
-    const brightness = onMembers.length
-      ? dlAverage(onMembers.map((state) => state.brightness))
+    const levels = [];
+    for (const id of this._sliderMembers(scope)) {
+      const raw = this._sliderLevel(id);
+      if (raw !== null) levels.push(this.memberState.get(id)?.brightness ?? dlBrightnessToPercent(raw, 1));
+    }
+    const brightness = levels.length
+      ? dlAverage(levels)
       : dlBrightnessToPercent(compositeAttrs.brightness, previous ? previous.brightness : 100);
     const rgb = onMembers.length
       ? dlAverageRgb(onMembers, previous ? previous.rgb : dlSafeRgb(compositeAttrs.rgb_color))
@@ -2049,37 +2256,61 @@ class DecentralightPresentationStore {
     return false;
   }
 
-  _brightnessTargets(scope) {
-    const targetMembers = scope.members.length ? scope.members : [scope.controlTarget];
-    return {
-      targetMembers,
-      serviceTargets: [scope.controlTarget],
-    };
+  _sliderMembers(scope) {
+    const members = this.hass?.states[scope?.memberGroup]?.attributes?.entity_id;
+    return Array.isArray(members) ? members : [];
   }
 
-  _applyBrightnessTransaction(scopeId, members, percent, applyAffectedScopes) {
-    const scopeState = this.displayStateByScope.get(scopeId) || { rgb: [103, 124, 255] };
-    members.forEach((entityId) => {
-      const previous = this.memberState.get(entityId) || {};
-      this.memberState.set(entityId, {
-        ...previous,
-        on: true,
-        unavailable: false,
-        brightness: percent,
-        rgb: previous.rgb || scopeState.rgb || [103, 124, 255],
+  _lampOn(id) {
+    const state = this.hass?.states[id];
+    return state?.state === "on" && !state.attributes?.entity_id &&
+      this.memberCommandByEntity.get(id)?.commandedState?.on !== false;
+  }
+
+  _enchantSliderLevel(entityId) {
+    const states = this.hass?.states;
+    const opalBase = Number(states?.["group.decentralight_opal_base_" + entityId.slice(6)]?.attributes.friendly_name);
+    if (Number.isInteger(opalBase) && opalBase >= 1 && opalBase <= 255) return opalBase;
+    if (!states?.["group.decentralight_matched_enchant"]?.attributes.entity_id?.includes(entityId)) return null;
+    const level = Number(states["group.decentralight_enchant_level_" + entityId.slice(6)]?.attributes.friendly_name);
+    return Number.isInteger(level) && level >= 1 && level <= 255 ? level : null;
+  }
+
+  _sliderLevel(entityId) {
+    // A local power-off can precede its HA echo while the user is already dragging.
+    if (this.memberCommandByEntity.get(entityId)?.commandedState?.on === false) return null;
+    const state = this.hass?.states[entityId];
+    const attrs = state?.attributes;
+    if (state?.state !== "on" || attrs?.entity_id) return null;
+    if (!Number.isInteger(attrs?.brightness) || attrs.brightness < 0 || attrs.brightness > 255) return null;
+    if (!Array.isArray(attrs.supported_color_modes) || !attrs.supported_color_modes.some(mode => DECENTRALIGHT_DIMMABLE_MODES.has(mode))) return null;
+    return this._enchantSliderLevel(entityId) ?? attrs.brightness;
+  }
+
+  _previewSlider(gesture) {
+    const { percent, startPercent, startLevels, scopeId } = gesture;
+    const endpoint = percent > startPercent ? 100 : 1;
+    const fraction = percent === startPercent ? 0 : (percent - startPercent) / (endpoint - startPercent);
+    const endRaw = dlPercentToBrightness(endpoint);
+    gesture.levels = [];
+    for (const [id, raw] of startLevels) {
+      if (this._sliderLevel(id) === null) {
+        startLevels.delete(id);
+        continue;
+      }
+      const brightness = percent === 100 ? 255 : dlClamp(Math.round(raw + (endRaw - raw) * fraction), 1, 255);
+      gesture.levels.push({ entity_id: id, brightness });
+      const previous = this.memberState.get(id);
+      const level = dlBrightnessToPercent(brightness);
+      const next = { ...previous, on: true, unavailable: false, brightness: level, lastOnBrightness: level };
+      this._holdLocal([id], [], {
+        fixedEntities: true, slider: brightness, fallbackState: next,
+        generation: gesture.generation, sourceScopeId: scopeId,
       });
-    });
+      this.memberState.set(id, next);
+    }
     const scope = this.scopes.get(scopeId);
-    if (scope) {
-      this._setScopeState(scopeId, {
-        ...this._stateFromGraph(scope),
-        on: true,
-        brightness: percent,
-      });
-    }
-    if (applyAffectedScopes) {
-      this._applyGraphToAffectedScopes(members);
-    }
+    if (scope) this._setScopeState(scopeId, this._stateFromGraph(scope));
     this._scheduleNotify(false);
   }
 
@@ -2105,12 +2336,12 @@ class DecentralightPresentationStore {
   }
 
   _zonePeerScopeIds(scope) {
-    if (!scope || !DECENTRALIGHT_ZONE_CONTROL_TARGETS.has(scope.memberGroup || scope.controlTarget)) {
+    if (!scope || !scope.isZone) {
       return [];
     }
     const peers = [];
     this.scopes.forEach((other, scopeId) => {
-      if (DECENTRALIGHT_ZONE_CONTROL_TARGETS.has(other.memberGroup || other.controlTarget)) {
+      if (other.isZone) {
         peers.push(scopeId);
       }
     });
@@ -2138,33 +2369,42 @@ class DecentralightPresentationStore {
       window.clearTimeout(gesture.commitTimer);
       gesture.commitTimer = 0;
     }
+    if (!gesture.levels?.length || gesture.lastSentPercent === gesture.percent) return;
     gesture.lastCommitAt = now;
-    this._callService("light", "turn_on", {
-      entity_id: gesture.serviceTargets,
-      brightness: dlPercentToBrightness(gesture.percent),
-      transition: 0,
-    });
+    gesture.lastSentPercent = gesture.percent;
+    // While HA is busy keep only the most recent move per scope, in gesture order.
+    this.pendingSliderCalls.delete(gesture.scopeId);
+    this.pendingSliderCalls.set(gesture.scopeId, { gesture, levels: gesture.levels });
+    this._sendSliderCalls();
   }
 
-  _holdGesture(gesture) {
-    if (!gesture) {
-      return;
+  async _sendSliderCalls() {
+    if (this.sendingSliderCall) return;
+    this.sendingSliderCall = true;
+    try {
+      for (const [scopeId, { gesture, levels: pending }] of this.pendingSliderCalls) {
+        this.pendingSliderCalls.delete(scopeId);
+        const levels = pending.filter(({ entity_id }) => gesture.startLevels.has(entity_id) && this._sliderLevel(entity_id) !== null);
+        const scope = this.scopes.get(scopeId);
+        if (!levels.length || !scope) continue;
+        try {
+          await this.hass.callService("script", "decentralight_room_slider_brightness", { room_group: scope.memberGroup, levels });
+        } catch (error) {
+          console.error("Room slider service failed", scopeId, error);
+          gesture.lastSentPercent = null;
+          for (const { entity_id, brightness } of levels) {
+            const hold = this.localHoldByEntity.get(entity_id);
+            if (hold?.generation !== gesture.generation || hold.slider !== brightness) continue;
+            this.localHoldByEntity.delete(entity_id);
+            this.memberCommandByEntity.delete(entity_id);
+            this._readMemberFromHass(entity_id);
+          }
+          this._applyGraphToAffectedScopes(levels.map(item => item.entity_id));
+        }
+      }
+    } finally {
+      this.sendingSliderCall = false;
     }
-    const scopeIds = gesture.frozenScopes ? Array.from(gesture.frozenScopes) : this._affectedScopeIds(gesture.targetMembers);
-    const scopeState = this.displayStateByScope.get(gesture.scopeId) || { rgb: [103, 124, 255] };
-    const fallbackState = {
-      on: true,
-      brightness: dlClamp(Math.round(gesture.percent || 100), 1, 100),
-      rgb: dlSafeRgb(scopeState.rgb),
-    };
-    this._holdLocal(gesture.targetMembers.concat(gesture.serviceTargets), scopeIds, {
-      fixedEntities: true,
-      fixedScopes: true,
-      fallbackState,
-      scopeMembers: gesture.targetMembers,
-      generation: gesture.generation,
-      sourceScopeId: gesture.scopeId,
-    });
   }
 
   _holdLocal(entities, scopeIds, options = {}) {
@@ -2188,6 +2428,7 @@ class DecentralightPresentationStore {
         this._recordMemberCommand(entityId, nextGeneration, sourceScopeId, fallbackState);
       }
       this.localHoldByEntity.set(entityId, {
+        slider: options.slider,
         until: Math.max(previousUntil, until),
         baselineUpdatedAt: Math.max(previousBaseline, this._haUpdatedAt(entityId)),
         fixed: (previous && typeof previous === "object" ? !!previous.fixed : false) || fixedEntities,
@@ -2266,8 +2507,9 @@ class DecentralightPresentationStore {
     const notifyOnError = options.notifyOnError !== false;
     const request = this.hass.callService(domain, service, data, undefined, notifyOnError);
     if (request && typeof request.catch === "function") {
-      request.catch((error) => console.error("decentralight card v1 service failed", domain, service, data, error));
+      request.catch((error) => console.error("decentralight-room-card v2 service failed", domain, service, data, error));
     }
+    return request;
   }
 
   _scheduleExternalNotify() {
@@ -2295,10 +2537,10 @@ class DecentralightPresentationStore {
 }
 
 function dlStore() {
-  if (!window.__dlRoomPresentationStoreV1) {
-    window.__dlRoomPresentationStoreV1 = new DecentralightPresentationStore();
+  if (!window.__decentralightPresentationStoreV2) {
+    window.__decentralightPresentationStoreV2 = new DecentralightPresentationStore();
   }
-  return window.__dlRoomPresentationStoreV1;
+  return window.__decentralightPresentationStoreV2;
 }
 
 class DecentralightRoomCard extends HTMLElement {
@@ -2329,29 +2571,19 @@ class DecentralightRoomCard extends HTMLElement {
     this._mapEndBound = null;
     this._selectedMapLight = null;
     this._helperPending = new Map();
+    this._pendingEffectToggles = new Set();
+    this._effectColorReports = new Map();
+    this._editingSceneOrder = false;
+    this._draftSceneOrder = null;
+    this._selectedEditToken = null;
+    this._sceneDrag = null;
+    this._sceneDragSuppressClick = null;
     this._boundPointerEnd = (event) => this._endDrag(event);
   }
 
   connectedCallback() {
     window.addEventListener("pointerup", this._boundPointerEnd);
     window.addEventListener("pointercancel", this._boundPointerEnd);
-    if (!this._visibilityObserver && typeof IntersectionObserver !== "undefined") {
-      this._visibilityObserver = new IntersectionObserver((entries) => {
-        const entry = entries[0];
-        if (entry && !entry.isIntersecting && this._dlScopeId) {
-          if (!this._visibilityStopTimer) {
-            this._visibilityStopTimer = window.setTimeout(() => {
-              this._visibilityStopTimer = 0;
-              dlStore().stopScopeSceneLoops(this._dlScopeId);
-            }, DECENTRALIGHT_SCENE_LOOP_HIDDEN_STOP_MS);
-          }
-        } else if (entry && entry.isIntersecting && this._visibilityStopTimer) {
-          window.clearTimeout(this._visibilityStopTimer);
-          this._visibilityStopTimer = 0;
-        }
-      });
-      this._visibilityObserver.observe(this);
-    }
     if (this.config) {
       dlStore().register(this, this.config);
     }
@@ -2372,6 +2604,7 @@ class DecentralightRoomCard extends HTMLElement {
       this._visibilityStopTimer = 0;
     }
     this._endMapDrag(null, false);
+    this._cancelSceneDrag();
     if (this._mapReapplyTimer) {
       window.clearTimeout(this._mapReapplyTimer);
       this._mapReapplyTimer = 0;
@@ -2416,7 +2649,7 @@ class DecentralightRoomCard extends HTMLElement {
     // actually appear instead of only toggling already-rendered tiles. Skipped
     // during an active brightness gesture so a stray update can't tear down the
     // surface mid-drag.
-    if (this._rendered && this._isDetailCard() && !dlStore().activeGesture && !this._editorDragActive) {
+    if (this._rendered && this._isDetailCard() && !dlStore().activeGesture && !this._editorDragActive && !this._editingSceneOrder) {
       const sig = this._currentEffectVocabSig();
       if (sig !== this._effectVocabSig) {
         this._effectVocabSig = sig;
@@ -2487,10 +2720,26 @@ class DecentralightRoomCard extends HTMLElement {
     if (!this.config) {
       return;
     }
+    if (this.shadowRoot.querySelector("[data-flame-dialog]")?.open) return;
+    if (this._sceneDrag && this._sceneDrag.active) return;
+    const prevStrip = this.shadowRoot.querySelector(".scene-strip");
+    const prevScroll = prevStrip ? prevStrip.scrollLeft : 0;
+    const openPanels = new Set();
+    this.shadowRoot.querySelectorAll("details[data-panel-key]").forEach((el) => {
+      if (el.open) openPanels.add(el.dataset.panelKey);
+    });
     this.shadowRoot.innerHTML = `
       <style>${this._styles()}</style>
       ${this._isDetailCard() ? this._renderDetail() : this._renderOverview()}
     `;
+    openPanels.forEach((key) => {
+      const el = this.shadowRoot.querySelector(`details[data-panel-key="${key}"]`);
+      if (el) el.open = true;
+    });
+    if (prevScroll > 0) {
+      const nextStrip = this.shadowRoot.querySelector(".scene-strip");
+      if (nextStrip) nextStrip.scrollLeft = prevScroll;
+    }
     this._rendered = true;
     this._effectVocabSig = this._currentEffectVocabSig();
     this._attachEvents();
@@ -2536,7 +2785,7 @@ class DecentralightRoomCard extends HTMLElement {
       return false;
     }
     if (String(value || "").length > DECENTRALIGHT_INPUT_TEXT_MAX_LENGTH) {
-      console.error("decentralight card v1 input_text value too long", entityId, String(value || "").length);
+      console.error("decentralight-room-card v2 input_text value too long", entityId, String(value || "").length);
       return false;
     }
     this._helperPending.set(entityId, {
@@ -2589,7 +2838,7 @@ class DecentralightRoomCard extends HTMLElement {
   _renderOverview() {
     return `
       <div class="overview-wrap">
-        ${this._renderDecentralightSurface("overview")}
+        ${this._renderDlSurface("overview")}
       </div>
     `;
   }
@@ -2600,11 +2849,21 @@ class DecentralightRoomCard extends HTMLElement {
     const repositoryTiles = this._renderSceneRepositoryTiles(scenes);
     return `
       <div class="detail-wrap">
-        ${this._renderDecentralightSurface("hero")}
+        ${this._renderDlSurface("hero")}
         ${repositoryTiles ? `
           <section class="dl-section">
-            <div class="dl-section-title">MY SCENES</div>
-            <div class="scene-strip">
+            <div class="dl-section-head">
+              <div class="dl-section-title">MY SCENES</div>
+              ${this._canReorderTiles() ? (this._editingSceneOrder ? `
+                <div class="scene-edit-actions">
+                  <button class="scene-head-btn" type="button" data-scene-order-cancel>Cancel</button>
+                  <button class="scene-head-btn is-primary" type="button" data-scene-order-save>Save</button>
+                </div>
+              ` : `
+                <button class="scene-head-btn" type="button" data-scene-order-edit>Reorder</button>
+              `) : ""}
+            </div>
+            <div class="scene-strip ${this._editingSceneOrder ? "is-editing" : ""}">
               ${repositoryTiles}
             </div>
           </section>
@@ -2625,7 +2884,7 @@ class DecentralightRoomCard extends HTMLElement {
     `;
   }
 
-  _renderDecentralightSurface(kind) {
+  _renderDlSurface(kind) {
     const isHero = kind === "hero";
     return `
       <div class="dl-surface ${isHero ? "hero-surface" : "overview-surface"}" data-dl-surface data-kind="${kind}" role="button" tabindex="0">
@@ -2654,7 +2913,7 @@ class DecentralightRoomCard extends HTMLElement {
     const key = dlSelectionKey("scene", recipe.key || recipe.name);
     const playable = this._sceneLoopPlayable();
     return `
-      <div class="scene-tile-wrap" data-selection-key="${dlEscape(key)}">
+      <div class="scene-tile-wrap ${this._editingSceneOrder && this._selectedEditToken === `s:${recipe.key}` ? "is-edit-picked" : ""}" data-selection-key="${dlEscape(key)}" data-order-token="${dlEscape(`s:${recipe.key}`)}">
         <button class="scene-tile" type="button" data-scene-index="${index}">
           <span class="scene-art" style="--scene-a: ${colors[0]}; --scene-b: ${colors[1]};"></span>
           <span class="scene-name">${dlEscape(recipe.name)}</span>
@@ -2667,7 +2926,7 @@ class DecentralightRoomCard extends HTMLElement {
 
   _scenePreviewColors(recipe) {
     if (recipe.spread === "wheel") {
-      const start = Math.abs(dlHash(recipe.key || recipe.name || "scene")) % 360;
+      const start = dlWheelStart(recipe);
       return Array.from({ length: 6 }, (_, index) => {
         return `rgb(${dlRgbToCss(dlHsvToRgb(start + (index * 60), 0.55, 1))})`;
       });
@@ -2675,14 +2934,67 @@ class DecentralightRoomCard extends HTMLElement {
     return recipe.colors;
   }
 
-  _renderSceneRepositoryTiles(scenes) {
-    const baseTile = this._renderBasePresetTile();
-    const sceneTiles = (scenes || []).map((scene, index) => this._renderScene(scene, index)).join("");
-    const effectTiles = this._assignedEffectPresets()
+  _canReorderTiles() {
+    const entity = this.config && this.config.tile_order_entity;
+    if (!entity || !this.config.scene_store_entity || !this.config.effect_store_entity) return false;
+    return !this._hass || Boolean(this._hass.states[entity]);
+  }
+
+  _tileOrderMask() {
+    const raw = this._helperText(this.config && this.config.tile_order_entity);
+    if (!raw || raw === DECENTRALIGHT_EMPTY_LIST_VALUE) return "";
+    return raw.replace(/[^bse]/g, "");
+  }
+
+  _favoriteOrderItems(scenes) {
+    const baseItems = dlNormalizeBasePreset(this.config.base_preset) ? [{ token: "b:", kind: "base" }] : [];
+    const sceneItems = [];
+    (scenes || []).forEach((scene, index) => {
+      const recipe = dlNormalizeSceneRecipe(scene);
+      if (recipe.key) sceneItems.push({ token: `s:${recipe.key}`, kind: "scene", scene, index });
+    });
+    const favorites = this._assignedEffectPresets();
+    const active = dlStore()._serverPlayback(this._dlScopeId)?.split(":effect:")[1];
+    const playing = dlFlameVariation(active);
+    if (playing && !favorites.some(preset => preset.value === active)) favorites.push({ ...playing, playingOnly: true });
+    const effectItems = favorites
       .filter((preset) => dlEffectAllowed(preset.value))
-      .map((preset) => this._renderEffectRepositoryTile(preset))
-      .join("");
-    return `${baseTile}${sceneTiles}${effectTiles}`;
+      .map((preset) => ({ token: `e:${preset.value}`, kind: "effect", preset }));
+    if (this._editingSceneOrder && Array.isArray(this._draftSceneOrder)) {
+      const all = [...baseItems, ...sceneItems, ...effectItems];
+      const byToken = new Map(all.map((item) => [item.token, item]));
+      const ordered = [];
+      const seen = new Set();
+      this._draftSceneOrder.forEach((token) => {
+        if (byToken.has(token) && !seen.has(token)) {
+          ordered.push(byToken.get(token));
+          seen.add(token);
+        }
+      });
+      all.forEach((item) => {
+        if (!seen.has(item.token)) ordered.push(item);
+      });
+      return ordered;
+    }
+    const mask = this._tileOrderMask();
+    if (!mask) {
+      return [...baseItems, ...sceneItems, ...effectItems];
+    }
+    const queues = { b: baseItems.slice(), s: sceneItems.slice(), e: effectItems.slice() };
+    const ordered = [];
+    for (const ch of mask) {
+      const q = queues[ch];
+      if (q && q.length) ordered.push(q.shift());
+    }
+    return ordered.concat(queues.b, queues.s, queues.e);
+  }
+
+  _renderSceneRepositoryTiles(scenes) {
+    return this._favoriteOrderItems(scenes).map((item) => {
+      if (item.kind === "base") return this._renderBasePresetTile();
+      if (item.kind === "scene") return this._renderScene(item.scene, item.index);
+      return this._renderEffectRepositoryTile(item.preset);
+    }).join("");
   }
 
   _sceneLoopMemberCount() {
@@ -2695,7 +3007,7 @@ class DecentralightRoomCard extends HTMLElement {
 
   _sceneLoopPlayable() {
     const count = this._sceneLoopMemberCount();
-    return count > 0 && count <= DECENTRALIGHT_SCENE_LOOP_MAX_MEMBERS;
+    return count > 0;
   }
 
   _renderBasePresetTile() {
@@ -2704,7 +3016,7 @@ class DecentralightRoomCard extends HTMLElement {
       return "";
     }
     return `
-      <div class="scene-tile-wrap" data-selection-key="${dlEscape(dlSelectionKey("base", preset.name))}">
+      <div class="scene-tile-wrap ${this._editingSceneOrder && this._selectedEditToken === "b:" ? "is-edit-picked" : ""}" data-selection-key="${dlEscape(dlSelectionKey("base", preset.name))}" data-order-token="b:">
         <button class="scene-tile base-preset-tile" type="button" data-base-preset>
           <span class="scene-art" style="--scene-a: ${preset.colors[0]}; --scene-b: ${preset.colors[1]};"></span>
           <span class="scene-name">${dlEscape(preset.name)}</span>
@@ -2718,15 +3030,17 @@ class DecentralightRoomCard extends HTMLElement {
     const tile = this._effectTileForValue(preset.value);
     const colors = preset.colors || (tile && tile.colors) || dlEffectFallbackColors(preset.value);
     const name = preset.name || (tile && tile.name) || dlTitle(preset.value);
-    const playable = this._sceneLoopPlayable() && dlEffectLoopAllowed(preset.value);
+    const playable = this._sceneLoopPlayable() && dlEffectAllowed(preset.value) &&
+      (!DECENTRALIGHT_NATIVE_ONLY_EFFECTS.has(preset.value) || !!dlPlaybackScope(this._dlScopeId));
     return `
-      <div class="scene-tile-wrap" data-selection-key="${dlEscape(dlSelectionKey("effect", preset.value))}">
+      <div class="scene-tile-wrap ${this._editingSceneOrder && this._selectedEditToken === `e:${preset.value}` ? "is-edit-picked" : ""}" data-selection-key="${dlEscape(dlSelectionKey("effect", preset.value))}" data-order-token="${dlEscape(`e:${preset.value}`)}">
         <button class="scene-tile effect-repository-tile" type="button" data-effect-value="${dlEscape(preset.value)}" data-effect-scope="1">
           <span class="scene-art" style="--scene-a: ${colors[0]}; --scene-b: ${colors[1]};"></span>
           <span class="scene-name">${dlEscape(name)}</span>
           <span class="scene-palette">${colors.map((color) => `<span style="background: ${dlEscape(color)}"></span>`).join("")}</span>
         </button>
         ${playable ? `<button class="scene-play" type="button" data-effect-play-value="${dlEscape(preset.value)}" data-effect-play-key="${dlEscape(preset.value)}" aria-label="Play ${dlEscape(name)}"></button>` : ""}
+        ${this._flameEditButton(preset)}
       </div>
     `;
   }
@@ -2738,20 +3052,34 @@ class DecentralightRoomCard extends HTMLElement {
   _assignedEffectPresets() {
     const stored = this._storedKeyList(this.config.effect_store_entity);
     const source = stored || dlNormalizeEffectPresets(this.config.effect_presets);
+    const members = this._effectMemberLights();
+    const hasLoadedMembers = !stored && Boolean(this._hass?.states) && members.some((id) => Boolean(this._hass.states[id]));
     return source
-      .map((preset) => ({
+      .map((preset) => dlFlameVariation(typeof preset === "string" ? preset : preset.value) || ({
         ...(typeof preset === "object" ? preset : {}),
         value: dlEffectValue(typeof preset === "object" ? preset.value : preset),
         name: typeof preset === "object" ? preset.name : dlTitle(preset),
       }))
-      .filter((preset) => dlEffectAllowed(preset.value));
+      .filter((preset) => {
+        if (!dlEffectAllowed(preset.value)) return false;
+        if (!hasLoadedMembers) return true;
+        const base = preset.base || preset.value;
+        if (!DECENTRALIGHT_NATIVE_ONLY_EFFECTS.has(base)) return true;
+        if (base === "enchant") {
+          return members.some((id) => dlStore()._lightSupportsColor(id) ||
+            ((this._hass.states[id]?.attributes?.effect_list || []).some((opt) => dlEffectValue(opt) === "enchant")));
+        }
+        return members.some((id) => dlMaySupportEffect(this._hass.states[id], base, this.config));
+      });
   }
 
   _allEffectCatalog() {
     const byValue = new Map();
+    const members = this._effectMemberLights();
     DECENTRALIGHT_EFFECT_GROUPS.forEach((group) => {
       group.tiles.forEach((tile) => {
-        if (dlEffectAllowed(tile.value)) {
+        if (dlEffectAllowed(tile.value) && (!DECENTRALIGHT_NATIVE_ONLY_EFFECTS.has(tile.value) ||
+            members.some(id => dlMaySupportEffect(this._hass?.states[id], tile.value, this.config)))) {
           byValue.set(tile.value, { ...tile, group: group.label });
         }
       });
@@ -2769,8 +3097,11 @@ class DecentralightRoomCard extends HTMLElement {
     if (configuredLights.length) {
       return configuredLights;
     }
-    return dlUnique(dlNormalizeEntityList(this.config.effect_targets)
-      .filter((entityId) => entityId.startsWith("light.")));
+    const targets = dlNormalizeEntityList(this.config.effect_targets).filter(id => id.startsWith("light."));
+    if (targets.length) return dlUnique(targets);
+    const group = this.config.group_entity;
+    return dlUnique(dlNormalizeEntityList(this._hass?.states[group]?.attributes?.entity_id)
+      .filter(id => id.startsWith("light.")));
   }
 
   _lightViewState(entityId) {
@@ -2792,11 +3123,62 @@ class DecentralightRoomCard extends HTMLElement {
     };
   }
 
-  _renderLightTile(entityId) {
+  _nativeRoomEffect(entityId) {
+    const states = this._hass?.states;
+    const preview = states?.["group.decentralight_flame_preview_" + entityId.slice(6)]?.attributes.friendly_name;
+    if (preview) {
+      const [started, effect, color, power] = preview.split("|");
+      if (["candle","fireplace"].includes(effect) && /^#[0-9a-f]{6}$/i.test(color) &&
+          Date.parse(power) === Date.parse(states[entityId]?.last_changed) && Date.now() - Date.parse(started) < 8000) {
+        return { stamp: preview, name: dlTitle(effect) + " preview", colors: [color, color] };
+      }
+    }
+    if (!states?.["group.decentralight_native_active"]?.attributes.entity_id?.includes(entityId)) return null;
+
+    // The room worker stamps each lamp after publishing its native start. The
+    // light entity can retain the RGB from before that start through the entire run.
+    const stamp = states["group.decentralight_effect_" + entityId.slice("light.".length)]?.attributes.friendly_name;
+    const [run, powerSince] = (stamp || "").split("|");
+    const [room, kind, effect] = run.split(":");
+    const scope = dlPlaybackScope(room);
+    const variation = dlFlameVariation(effect);
+    if (!scope || kind !== "effect" || (!variation && !DECENTRALIGHT_NATIVE_FIRST_EFFECTS.has(effect)) ||
+        Date.parse(powerSince) !== Date.parse(states[entityId]?.last_changed) ||
+        states[`script.decentralight_play_${scope}`]?.state !== "on" ||
+        states[`group.decentralight_${scope}_palette`]?.attributes.friendly_name !== run ||
+        !states[`group.decentralight_${scope}_native`]?.attributes.entity_id?.includes(entityId)) return null;
+    const palette = effect === "enchant" && this.config?.enchant_firmware ? dlEffectValue(this.config.enchant_firmware) : effect;
+    const tile = dlEffectCatalogTile(palette) || dlEffectCatalogTile(effect);
+    return { stamp, name: variation?.name || dlTitle(effect), colors: variation?.colors || tile?.colors || dlEffectFallbackColors(effect) };
+  }
+
+  _lightTileView(entityId) {
     const view = this._lightViewState(entityId);
+    const active = view.on && !view.unavailable && this._nativeRoomEffect(entityId);
+    if (!active) {
+      this._effectColorReports.delete(entityId);
+      return view;
+    }
+    const reported = this._hass.states[entityId].attributes.rgb_color;
+    const rgbKey = Array.isArray(reported) ? reported.join(",") : null;
+    let report = this._effectColorReports.get(entityId);
+    if (report?.stamp !== active.stamp) {
+      report = { stamp: active.stamp, initialRgb: rgbKey, changed: false };
+      this._effectColorReports.set(entityId, report);
+    } else if (rgbKey !== null && rgbKey !== report.initialRgb) {
+      report.changed = true;
+    }
+    const status = `${active.name} · ${view.brightness}%`;
+    if (report.changed && rgbKey !== null) return { ...view, status, rgb: dlSafeRgb(reported) };
+    const { colors } = active;
+    return { ...view, status, rgb: dlHexToRgb(colors[0]), endRgb: dlHexToRgb(colors[1]) };
+  }
+
+  _renderLightTile(entityId) {
+    const view = this._lightTileView(entityId);
     const textTheme = dlTextThemeForRgb(view.rgb);
     return `
-      <div class="light-tile ${view.on ? "is-on" : "is-off"}" data-light-card data-light-card-entity="${dlEscape(entityId)}" style="--light-rgb: ${dlRgbToCss(view.rgb)}; --light-ink: ${textTheme.ink}; --light-muted: ${textTheme.muted}; --light-shadow: ${textTheme.shadow};">
+      <div class="light-tile ${view.on ? "is-on" : "is-off"}" data-light-card data-light-card-entity="${dlEscape(entityId)}" style="--light-rgb: ${dlRgbToCss(view.rgb)}; --light-end-rgb: ${dlRgbToCss(view.endRgb || view.rgb)}; --light-ink: ${textTheme.ink}; --light-muted: ${textTheme.muted}; --light-shadow: ${textTheme.shadow};">
         <div class="light-top">
           <ha-icon class="light-icon" icon="${dlEscape(view.icon)}"></ha-icon>
           <button class="light-toggle" type="button" data-light-toggle-entity="${dlEscape(entityId)}" aria-label="${view.on ? "Turn off" : "Turn on"}">
@@ -2850,7 +3232,7 @@ class DecentralightRoomCard extends HTMLElement {
     return `
       <section class="dl-section map-section">
         <div class="dl-section-title">LIGHT MAP</div>
-        <details class="map-card">
+        <details class="map-card" data-panel-key="map">
           <summary>
             <span>Room placement</span>
             <span class="catalog-count">${lights.length}</span>
@@ -3084,7 +3466,7 @@ class DecentralightRoomCard extends HTMLElement {
     if (!selection || !this.config) {
       return;
     }
-    const options = { transition: 0, lightOrder };
+    const options = { transition: 0, lightOrder, refreshLayout: true };
     if (mapPositions instanceof Map) {
       options.mapPositions = mapPositions;
     }
@@ -3093,7 +3475,7 @@ class DecentralightRoomCard extends HTMLElement {
         return dlSelectionKey("scene", candidate.key || candidate.name) === selection.key;
       });
       if (scene) {
-        dlStore().applyScene(this.config, scene, options);
+        dlStore().reapplySceneLayout(this.config, scene, options);
       }
       return;
     }
@@ -3119,11 +3501,12 @@ class DecentralightRoomCard extends HTMLElement {
     if (!tile || !entityId) {
       return;
     }
-    const view = this._lightViewState(entityId);
+    const view = this._lightTileView(entityId);
     tile.classList.toggle("is-on", !!view.on);
     tile.classList.toggle("is-off", !view.on);
     const textTheme = dlTextThemeForRgb(view.rgb);
     tile.style.setProperty("--light-rgb", dlRgbToCss(view.rgb));
+    tile.style.setProperty("--light-end-rgb", dlRgbToCss(view.endRgb || view.rgb));
     tile.style.setProperty("--light-ink", textTheme.ink);
     tile.style.setProperty("--light-muted", textTheme.muted);
     tile.style.setProperty("--light-shadow", textTheme.shadow);
@@ -3177,10 +3560,10 @@ class DecentralightRoomCard extends HTMLElement {
   _renderColorEditor() {
     const member = dlStore().memberState.get(this._editorEntity) || {};
     const rgb = dlSafeRgb(member.rgb || [103, 124, 255]);
-    const [dl, sat] = this._rgbToDecentralightSat(rgb);
-    const rad = dl * Math.PI / 180;
+    const [colorAngle, sat] = this._rgbToAngleSat(rgb);
+    const rad = colorAngle * Math.PI / 180;
     // Place the pin at the same clockwise-from-top angle the wheel paints this
-    // dl, so the current-color pin sits on the matching color on the wheel.
+    // color angle, so the current-color pin sits on the matching color on the wheel.
     const left = dlClamp(50 + Math.sin(rad) * sat * 50, 0, 100);
     const top = dlClamp(50 - Math.cos(rad) * sat * 50, 0, 100);
     return `
@@ -3190,26 +3573,26 @@ class DecentralightRoomCard extends HTMLElement {
     `;
   }
 
-  _rgbToDecentralightSat(rgb) {
+  _rgbToAngleSat(rgb) {
     const r = (rgb[0] || 0) / 255;
     const g = (rgb[1] || 0) / 255;
     const b = (rgb[2] || 0) / 255;
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
     const delta = max - min;
-    let dl = 0;
+    let colorAngle = 0;
     if (delta !== 0) {
       if (max === r) {
-        dl = (((g - b) / delta) % 6 + 6) % 6;
+        colorAngle = (((g - b) / delta) % 6 + 6) % 6;
       } else if (max === g) {
-        dl = (b - r) / delta + 2;
+        colorAngle = (b - r) / delta + 2;
       } else {
-        dl = (r - g) / delta + 4;
+        colorAngle = (r - g) / delta + 4;
       }
-      dl *= 60;
+      colorAngle *= 60;
     }
     const sat = max === 0 ? 0 : delta / max;
-    return [dl, sat];
+    return [colorAngle, sat];
   }
 
   _renderWhiteEditor() {
@@ -3252,7 +3635,7 @@ class DecentralightRoomCard extends HTMLElement {
               ${group.tiles.map((tile) => `
                 <button class="effect-tile" type="button" data-effect-value="${dlEscape(tile.value)}">
                   <span class="effect-art" style="--effect-a: ${tile.colors[0]}; --effect-b: ${tile.colors[1]};"></span>
-                  <span class="effect-name">${dlEscape(tile.name)}</span>
+                  <span class="effect-name">${tile.value === "enchant" && dlStore().individualEnchantActive(entityId) ? "Pause Enchant" : dlEscape(tile.name)}</span>
                   <span class="effect-variant">${dlEscape(tile.value)}</span>
                 </button>
               `).join("")}
@@ -3343,7 +3726,8 @@ class DecentralightRoomCard extends HTMLElement {
     if (fromEffects.length) {
       return fromEffects;
     }
-    return (DECENTRALIGHT_GROUP_MEMBERS[this.config.group_entity || this.config.entity] || []).slice();
+    const group = this.config.group_entity || this.config.entity;
+    return dlNormalizeEntityList(this._hass?.states?.[group]?.attributes?.entity_id).filter((id) => id.startsWith("light."));
   }
 
   _scopeEffectList() {
@@ -3363,14 +3747,15 @@ class DecentralightRoomCard extends HTMLElement {
     const count = scenes.length + effects.length;
     return `
       <section class="dl-section catalog-section">
-        <div class="dl-section-title">EFFECT CATALOG</div>
-        <details class="catalog-card">
+        <div class="dl-section-title">SCENE &amp; EFFECT LIBRARY</div>
+        <details class="catalog-card" data-panel-key="catalog">
           <summary>
-            <span>Scene and effect catalog</span>
+            <span>Browse scenes and effects</span>
             <span class="catalog-count">${count}</span>
             <ha-icon icon="mdi:chevron-down"></ha-icon>
           </summary>
           <div class="effects-editor effects-scope">
+            <p class="catalog-hint">Tap a tile to try it &middot; Tap + or &#10003; to update My Scenes</p>
             ${scenes.length ? `
               <section class="effect-group">
                 <div class="dl-section-title">SCENES</div>
@@ -3397,12 +3782,16 @@ class DecentralightRoomCard extends HTMLElement {
     const assigned = new Set(this._sceneConfigs().map((item) => item.key)).has(scene.key);
     const colors = this._scenePreviewColors(scene);
     const editable = !!this.config.scene_store_entity;
+    const key = dlEscape(scene.key);
+    const name = dlEscape(scene.name);
     return `
-      <button class="effect-tile catalog-tile ${assigned ? "is-assigned" : ""}" type="button" ${editable ? `data-catalog-scene-toggle="${dlEscape(scene.key)}"` : `data-catalog-scene-apply="${dlEscape(scene.key)}"`} aria-label="${editable ? (assigned ? "Remove" : "Add") : "Preview"} ${dlEscape(scene.name)}">
-        <span class="effect-art" style="--effect-a: ${colors[0]}; --effect-b: ${colors[1]};"></span>
-        <span class="effect-name">${dlEscape(scene.name)}</span>
-        <span class="catalog-action"><ha-icon icon="${assigned ? "mdi:check" : (editable ? "mdi:plus" : "mdi:play")}"></ha-icon></span>
-      </button>
+      <div class="catalog-item">
+        <button class="effect-tile catalog-tile ${assigned ? "is-assigned" : ""}" type="button" data-catalog-scene-apply="${key}" aria-label="Try ${name}">
+          <span class="effect-art" style="--effect-a: ${colors[0]}; --effect-b: ${colors[1]};"></span>
+          <span class="effect-name">${name}</span>
+        </button>
+        ${editable ? `<button class="catalog-pin ${assigned ? "is-assigned" : ""}" type="button" data-catalog-scene-toggle="${key}" aria-pressed="${assigned ? "true" : "false"}" aria-label="${assigned ? "Remove" : "Add"} ${name} ${assigned ? "from" : "to"} My Scenes"><ha-icon icon="${assigned ? "mdi:check" : "mdi:plus"}"></ha-icon></button>` : ""}
+      </div>
     `;
   }
 
@@ -3410,12 +3799,18 @@ class DecentralightRoomCard extends HTMLElement {
     const assigned = new Set(this._assignedEffectPresets().map((preset) => preset.value)).has(effect.value);
     const colors = effect.colors || dlEffectFallbackColors(effect.value);
     const editable = !!this.config.effect_store_entity;
+    const edit = this._flameEditButton(effect);
+    const value = dlEscape(effect.value);
+    const name = dlEscape(effect.name || dlTitle(effect.value));
     return `
-      <button class="effect-tile catalog-tile ${assigned ? "is-assigned" : ""}" type="button" ${editable ? `data-catalog-effect-toggle="${dlEscape(effect.value)}"` : `data-catalog-effect-apply="${dlEscape(effect.value)}"`} aria-label="${editable ? (assigned ? "Remove" : "Add") : "Preview"} ${dlEscape(effect.name || dlTitle(effect.value))}">
-        <span class="effect-art" style="--effect-a: ${colors[0]}; --effect-b: ${colors[1]};"></span>
-        <span class="effect-name">${dlEscape(effect.name || dlTitle(effect.value))}</span>
-        <span class="catalog-action"><ha-icon icon="${assigned ? "mdi:check" : (editable ? "mdi:plus" : "mdi:play")}"></ha-icon></span>
-      </button>
+      <div class="catalog-item${edit ? " flame-catalog-item" : ""}">
+        <button class="effect-tile catalog-tile ${assigned ? "is-assigned" : ""}" type="button" data-catalog-effect-apply="${value}" aria-label="Try ${name}">
+          <span class="effect-art" style="--effect-a: ${colors[0]}; --effect-b: ${colors[1]};"></span>
+          <span class="effect-name">${name}</span>
+        </button>
+        ${edit}
+        ${editable ? `<button class="catalog-pin ${assigned ? "is-assigned" : ""}" type="button" data-catalog-effect-toggle="${value}" aria-pressed="${assigned ? "true" : "false"}" aria-label="${assigned ? "Remove" : "Add"} ${name} ${assigned ? "from" : "to"} My Scenes"><ha-icon icon="${assigned ? "mdi:check" : "mdi:plus"}"></ha-icon></button>` : ""}
+      </div>
     `;
   }
 
@@ -3428,9 +3823,118 @@ class DecentralightRoomCard extends HTMLElement {
       return;
     }
     const keys = this._sceneConfigs().map((scene) => scene.key);
-    const assigned = keys.includes(key);
+    const idx = keys.indexOf(key);
+    const assigned = idx >= 0;
     const next = assigned ? keys.filter((item) => item !== key) : keys.concat([key]);
-    this._writeHelperText(this.config.scene_store_entity, this._encodeKeyList(next));
+    const encoded = this._encodeKeyList(next);
+    if (encoded.length > DECENTRALIGHT_INPUT_TEXT_MAX_LENGTH) {
+      this.dispatchEvent(new CustomEvent("hass-notification", {
+        bubbles: true,
+        composed: true,
+        detail: { message: "Room scene favorites are full. Remove an unused scene first." },
+      }));
+      return;
+    }
+    if (this._writeHelperText(this.config.scene_store_entity, encoded)) {
+      this._syncTileOrderMask("s", assigned ? idx : -1);
+    }
+  }
+
+  _flameEditButton(preset) {
+    const base = preset.base || preset.value;
+    if (preset.playingOnly || !this.config.effect_store_entity || !["candle", "fireplace"].includes(base)) return "";
+    const members = this._effectMemberLights();
+    if (this._hass?.states && members.some((id) => Boolean(this._hass.states[id])) &&
+        !members.some((id) => dlMaySupportEffect(this._hass.states[id], base, this.config))) {
+      return "";
+    }
+    return `<button class="flame-edit" type="button" data-flame-edit="${dlEscape(preset.value)}" aria-label="Edit ${dlEscape(preset.name)}">Edit</button>`;
+  }
+
+  async _changeEffectFavorite(key, options = {}) {
+    const scope = dlPlaybackScope(this.config, dlStore());
+    const helper = this.config.effect_store_entity;
+    if (!helper || !helper.startsWith("input_text.")) {
+      throw new Error("A room favorites helper is required.");
+    }
+    const defaults = dlNormalizeEffectPresets(this.config.effect_presets).map(item => encodeURIComponent(dlEffectValue(item.value)));
+    const encoded = encodeURIComponent(key);
+    const result = await this._hass.callWS({ type: "call_service", domain: "script", service: "decentralight_effect_favorite",
+      service_data: { scope: scope || "", helper, defaults, key: encoded, ...options }, return_response: true });
+    const response = result?.response;
+    if (response?.error) throw new Error(response.error);
+    if (typeof response?.value !== "string" || response.value.split("|").includes(encoded) === Boolean(options.remove)) {
+      throw new Error("Home Assistant could not confirm the favorite change.");
+    }
+    this._helperPending.set(this.config.effect_store_entity, {
+      value: response.value,
+      until: Date.now() + DECENTRALIGHT_HELPER_PENDING_MS,
+    });
+    this._render();
+    return response.value;
+  }
+
+  _openFlameEditor(key) {
+    const saved = dlFlameVariation(key);
+    const effect = saved?.base || key;
+    const lamps = this._effectMemberLights().filter(id =>
+      this._hass.states[id]?.state === "on" && dlStore()._lightSupportsColor(id) &&
+      (this._hass.states[id].attributes.effect_list || []).some(v => dlEffectValue(v) === effect));
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("data-flame-dialog", "");
+    dialog.setAttribute("aria-label", `Edit ${dlTitle(effect)}`);
+    dialog.innerHTML = `<form>
+      <h2>Edit ${dlTitle(effect)}</h2>
+      <label>Flame color <input type="color" name="color" value="${saved?.colors[0] || dlEffectCatalogTile(effect).colors[0]}"></label>
+      <label>Preview lamp <select name="lamp">${lamps.length ? lamps.map(id =>
+        `<option value="${dlEscape(id)}">${dlEscape(this._hass.states[id].attributes.friendly_name || dlTitle(id.slice(6)))}</option>`).join("") : "<option>No lit compatible lamp</option>"}</select></label>
+      <button type="button" data-flame-preview ${lamps.length ? "" : "disabled"}>Preview for 5 seconds</button>
+      <label>Favorite name <input name="favorite" maxlength="40" required value="${dlEscape(saved?.name || "")}" placeholder="${effect === "candle" ? "Blue Candle" : "Violet Fireplace"}"></label>
+      <div role="status" aria-live="polite"></div>
+      <div class="flame-actions"><button type="button" data-close>Close</button>
+      ${saved ? '<button type="button" data-remove>Remove favorite</button>' : ""}
+      <button type="submit">${saved ? "Save changes" : "Save as favorite"}</button></div></form>`;
+    this.shadowRoot.append(dialog);
+    const form = dialog.querySelector("form");
+    const fields = form.elements;
+    const status = form.querySelector('[role="status"]');
+    dialog.addEventListener("close", () => { dialog.remove(); this._render(); }, { once: true });
+    form.querySelector("[data-close]").onclick = () => dialog.close();
+    const preview = form.querySelector("[data-flame-preview]");
+    preview.onclick = async () => {
+      preview.disabled = true;
+      try {
+        const parameters = dlFlameSettings(this.config, effect, fields.color.value);
+        status.textContent = "Previewing on one lamp…";
+        const { response } = await this._hass.callWS({
+          type: "call_service", domain: "script", service: "decentralight_flame_preview", return_response: true,
+          service_data: { lamp: fields.lamp.value, effect, parameters, color: fields.color.value }
+        });
+        if (response?.error) throw new Error(response.error);
+        if (typeof response?.finished !== "boolean") throw new Error("Home Assistant could not confirm the preview.");
+        status.textContent = response.finished ? "Preview finished." : "Preview interrupted.";
+      } catch (error) { status.textContent = error.message || "Preview failed."; }
+      finally { preview.disabled = false; }
+    };
+    const save = async (event, remove = false) => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]');
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try {
+        const name = fields.favorite.value.trim();
+        if (!remove && !name) throw new Error("Enter a name for this favorite.");
+        if (!remove) dlFlameSettings(this.config, effect, fields.color.value);
+        const next = remove ? key : dlFlameKey(effect, fields.color.value, name);
+        await this._changeEffectFavorite(next, { ...(saved ? { previous: key } : {}), remove });
+        dialog.close();
+      } catch (error) { status.textContent = error.message || "The favorite could not be saved."; }
+      finally { submit.disabled = false; }
+    };
+    form.onsubmit = event => save(event);
+    const remove = form.querySelector("[data-remove]");
+    if (remove) remove.onclick = event => save(event, true);
+    dialog.showModal();
   }
 
   _toggleEffectAssignment(value) {
@@ -3442,9 +3946,36 @@ class DecentralightRoomCard extends HTMLElement {
       return;
     }
     const values = this._assignedEffectPresets().map((preset) => preset.value);
-    const assigned = values.includes(effect);
+    const idx = values.indexOf(effect);
+    const assigned = idx >= 0;
+    if (this.config.effect_store_entity && this.config.effect_store_entity.startsWith("input_text.") &&
+        this._hass?.states?.["script.decentralight_effect_favorite"]) {
+      if (this._pendingEffectToggles.has(effect)) return;
+      this._pendingEffectToggles.add(effect);
+      this._changeEffectFavorite(effect, { remove: assigned })
+        .then(() => this._syncTileOrderMask("e", assigned ? idx : -1))
+        .catch(error => {
+          this.dispatchEvent(new CustomEvent("hass-notification", { bubbles: true, composed: true,
+            detail: { message: error.message || "Could not update room favorites." } }));
+        })
+        .finally(() => {
+          this._pendingEffectToggles.delete(effect);
+        });
+      return;
+    }
     const next = assigned ? values.filter((item) => item !== effect) : values.concat([effect]);
-    this._writeHelperText(this.config.effect_store_entity, this._encodeKeyList(next));
+    const encoded = this._encodeKeyList(next);
+    if (encoded.length > DECENTRALIGHT_INPUT_TEXT_MAX_LENGTH) {
+      this.dispatchEvent(new CustomEvent("hass-notification", {
+        bubbles: true,
+        composed: true,
+        detail: { message: "Room favorites are full. Remove an unused favorite first." },
+      }));
+      return;
+    }
+    if (this._writeHelperText(this.config.effect_store_entity, encoded)) {
+      this._syncTileOrderMask("e", assigned ? idx : -1);
+    }
   }
 
   _paintScopeEffects() {
@@ -3465,16 +3996,61 @@ class DecentralightRoomCard extends HTMLElement {
     const selects = this._selectEffectTargets(this._editorEntity)
       .map((target) => `${target.entity}:${target.options.join(",")}`)
       .join("|");
-    return `${this._scopeEffectList().slice().sort().join(",")}#${selects}`;
+    const active = dlStore()._serverPlayback(this._dlScopeId)?.split(":effect:")[1];
+    const loaded = this._effectMemberLights().filter((id) => Boolean(this._hass?.states?.[id])).length;
+    return `${this._scopeEffectList().slice().sort().join(",")}#${selects}#${this._helperText(this.config.effect_store_entity)}#${this._helperText(this.config.scene_store_entity)}#${this._helperText(this.config.tile_order_entity)}#${dlFlameVariation(active) ? active : ""}#${loaded}`;
   }
 
-  _wakeRoomKey() {
-    const room = this.config.wake_room_key;
-    if (!room || Array.isArray(room)) {
+  _wakeScheduleConfig() {
+    const explicit = this.config.wake_schedule;
+    if (explicit === false) {
       return null;
     }
-    const key = String(room).trim().toLowerCase();
-    return /^[a-z0-9_]+$/.test(key) ? key : null;
+    if (explicit && typeof explicit === "object" && explicit.time_entity && explicit.weekdays_entity && explicit.script_entity) {
+      return {
+        timeId: explicit.time_entity,
+        weekdaysId: explicit.weekdays_entity,
+        scriptId: explicit.script_entity,
+        label: explicit.label || "Weekday sunrise",
+        meta: explicit.meta || "30 min to 100%",
+      };
+    }
+    const scope = dlPlaybackScope(this.config, dlStore()) || (typeof this.config.area_id === "string" ? this.config.area_id : null);
+    if (!scope || !this._hass?.states) {
+      return null;
+    }
+    const timeId = `input_datetime.decentralight_${scope}_schedule_time`;
+    const weekdaysId = `input_boolean.decentralight_${scope}_schedule_weekdays_enabled`;
+    const scriptId = `script.decentralight_wake_${scope}`;
+    if (this._hass.states[timeId] && this._hass.states[weekdaysId] && this._hass.states[scriptId]) {
+      return { timeId, weekdaysId, scriptId, label: "Weekday sunrise", meta: "30 min to 100%" };
+    }
+    return null;
+  }
+
+  _sunsetScheduleConfig() {
+    const explicit = this.config.sunset_schedule;
+    if (explicit === false) {
+      return null;
+    }
+    if (explicit && typeof explicit === "object" && explicit.enabled_entity && explicit.script_entity) {
+      return {
+        enabledId: explicit.enabled_entity,
+        scriptId: explicit.script_entity,
+        label: explicit.label || "Sunset lights",
+        meta: explicit.meta || "On 30 min before sunset",
+      };
+    }
+    const scope = dlPlaybackScope(this.config, dlStore()) || (typeof this.config.area_id === "string" ? this.config.area_id : null);
+    if (!scope || !this._hass?.states) {
+      return null;
+    }
+    const enabledId = `input_boolean.decentralight_${scope}_sunset_enabled`;
+    const scriptId = `script.decentralight_sunset_${scope}`;
+    if (this._hass.states[enabledId] && this._hass.states[scriptId]) {
+      return { enabledId, scriptId, label: "Sunset lights", meta: "On 30 min before sunset" };
+    }
+    return null;
   }
 
   _paintWakeRamp() {
@@ -3505,7 +4081,7 @@ class DecentralightRoomCard extends HTMLElement {
     const scenes = this._sceneConfigs();
     const hasLights = this._detailLightEntities().length > 0;
     const wake = this._renderWakeRampControls();
-    const sunset = this._renderExampleSunsetControls();
+    const sunset = this._renderOutdoorSunsetControls();
     if ((!scenes.length || !hasLights) && !wake && !sunset) {
       return "";
     }
@@ -3528,7 +4104,7 @@ class DecentralightRoomCard extends HTMLElement {
     return `
       <section class="dl-section automation-section">
         <div class="dl-section-title">AUTOMATIONS</div>
-        <details class="automation-card">
+        <details class="automation-card" data-panel-key="automations">
           <summary>
             <span>Room actions</span>
             <span class="catalog-count">${count}</span>
@@ -3545,13 +4121,11 @@ class DecentralightRoomCard extends HTMLElement {
   }
 
   _renderWakeRampControls() {
-    const room = this._wakeRoomKey();
-    if (!room) {
+    const wake = this._wakeScheduleConfig();
+    if (!wake) {
       return "";
     }
-    const timeId = `input_datetime.decentralight_${room}_wake_time`;
-    const weekdaysId = `input_boolean.decentralight_${room}_wake_weekdays_enabled`;
-    const scriptId = `script.decentralight_wake_${room}`;
+    const { timeId, weekdaysId, scriptId, label, meta } = wake;
     const timeState = this._hass && this._hass.states[timeId];
     const rawTime = timeState && typeof timeState.state === "string" ? timeState.state : "";
     const timeValue = /^\d{2}:\d{2}/.test(rawTime) ? rawTime.slice(0, 5) : "";
@@ -3562,10 +4136,10 @@ class DecentralightRoomCard extends HTMLElement {
         <div class="automation-subtitle">WAKE RAMP</div>
         <div class="wake-row">
           <span class="wake-copy">
-            <span class="wake-name">Weekday sunrise</span>
-            <span class="wake-meta">30 min to 100%</span>
+            <span class="wake-name">${dlEscape(label)}</span>
+            <span class="wake-meta">${dlEscape(meta)}</span>
           </span>
-          <button class="toggle wake-toggle" type="button" data-wake-weekdays="${dlEscape(weekdaysId)}" aria-pressed="${weekdaysOn ? "true" : "false"}" aria-label="Toggle weekday sunrise"><span></span></button>
+          <button class="toggle wake-toggle" type="button" data-wake-weekdays="${dlEscape(weekdaysId)}" aria-pressed="${weekdaysOn ? "true" : "false"}" aria-label="Toggle ${dlEscape(label)}"><span></span></button>
         </div>
         <div class="wake-row">
           <span class="wake-copy">
@@ -3579,12 +4153,12 @@ class DecentralightRoomCard extends HTMLElement {
     `;
   }
 
-  _renderExampleSunsetControls() {
-    const enabledId = this.config.sunset_enabled_entity;
-    const scriptId = this.config.sunset_script_entity;
-    if (!enabledId || !scriptId) {
+  _renderOutdoorSunsetControls() {
+    const sunset = this._sunsetScheduleConfig();
+    if (!sunset) {
       return "";
     }
+    const { enabledId, scriptId, label, meta } = sunset;
     const enabledState = this._hass && this._hass.states[enabledId];
     const enabled = !!(enabledState && enabledState.state === "on");
     return `
@@ -3592,10 +4166,10 @@ class DecentralightRoomCard extends HTMLElement {
         <div class="automation-subtitle">SUNSET</div>
         <div class="wake-row">
           <span class="wake-copy">
-            <span class="wake-name">example sunset</span>
-            <span class="wake-meta">On before sunset</span>
+            <span class="wake-name">${dlEscape(label)}</span>
+            <span class="wake-meta">${dlEscape(meta)}</span>
           </span>
-          <button class="toggle wake-toggle" type="button" data-automation-toggle="${dlEscape(enabledId)}" aria-pressed="${enabled ? "true" : "false"}" aria-label="Toggle example sunset"><span></span></button>
+          <button class="toggle wake-toggle" type="button" data-automation-toggle="${dlEscape(enabledId)}" aria-pressed="${enabled ? "true" : "false"}" aria-label="Toggle ${dlEscape(label)}"><span></span></button>
         </div>
         <button class="pill-button wake-run" type="button" data-run-script="${dlEscape(scriptId)}">Run sunset lights</button>
       </div>
@@ -3608,7 +4182,7 @@ class DecentralightRoomCard extends HTMLElement {
     }
     const request = this._hass.callService(domain, service, data);
     if (request && typeof request.catch === "function") {
-      request.catch((error) => console.error("decentralight card v1 service failed", domain, service, data, error));
+      request.catch((error) => console.error("decentralight-room-card v2 service failed", domain, service, data, error));
     }
   }
 
@@ -3675,7 +4249,7 @@ class DecentralightRoomCard extends HTMLElement {
       moved = false;
       // Capture is best-effort only; the window-level move/end listeners keep the
       // drag alive even if the HA webview rejects capture or the finger leaves
-      // this small control ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the same fallback the main surface slider uses.
+      // this small control — the same fallback the main surface slider uses.
       try {
         element.setPointerCapture(pointerId);
       } catch (error) {
@@ -3743,18 +4317,22 @@ class DecentralightRoomCard extends HTMLElement {
         event.stopPropagation();
         const value = button.dataset.effectValue;
         if (button.dataset.effectScope) {
+          if (this._editingSceneOrder) return;
           const lights = this._effectMemberLights();
           dlStore().applyEffectToMembers(lights, value, this._dlScopeId, this.config, this._mapApplyOptions(lights));
         } else if (button.dataset.effectTarget) {
-          dlStore().applyEffect(button.dataset.effectTarget, value);
+          dlStore().applyEffect(button.dataset.effectTarget, value, this._editorEntity, null, this.config);
         } else {
-          dlStore().applyEffect(this._editorEntity, value);
+          dlStore().applyEffect(this._editorEntity, value, this._editorEntity, null, this.config);
         }
       });
     });
   }
 
   _attachEvents() {
+    this.shadowRoot.querySelectorAll("[data-flame-edit]").forEach(button => {
+      button.onclick = () => this._openFlameEditor(button.dataset.flameEdit);
+    });
     this.shadowRoot.querySelectorAll("[data-dl-surface]").forEach((surface) => {
       surface.addEventListener("pointerdown", (event) => this._startDrag(event));
       surface.addEventListener("click", (event) => this._openCard(event));
@@ -3772,18 +4350,44 @@ class DecentralightRoomCard extends HTMLElement {
       });
       button.addEventListener("pointerdown", (event) => event.stopPropagation());
     });
+    this.shadowRoot.querySelectorAll("[data-scene-order-edit]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this._enterSceneOrderEdit();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-scene-order-cancel]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this._cancelSceneOrderEdit();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-scene-order-save]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this._saveSceneOrderEdit();
+      });
+    });
+    if (this._editingSceneOrder) {
+      this._attachSceneOrderDrag();
+    }
     this.shadowRoot.querySelectorAll("[data-scene-index]").forEach((button) => {
       button.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
+        if (this._editingSceneOrder) return;
         const scene = this._sceneConfigs()[Number(button.dataset.sceneIndex)];
-        dlStore().applyScene(this.config, scene, this._mapApplyOptions(this._detailLightEntities()));
+        dlStore().selectScene(this.config, scene, this._mapApplyOptions(this._detailLightEntities()));
       });
     });
     this.shadowRoot.querySelectorAll("[data-scene-play-index]").forEach((button) => {
       button.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
+        if (this._editingSceneOrder) return;
         const scene = this._sceneConfigs()[Number(button.dataset.scenePlayIndex)];
         dlStore().toggleSceneLoop(this.config, scene, this._mapApplyOptions(this._detailLightEntities()));
       });
@@ -3792,6 +4396,7 @@ class DecentralightRoomCard extends HTMLElement {
       button.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
+        if (this._editingSceneOrder) return;
         const lights = this._effectMemberLights();
         dlStore().toggleEffectLoop(this.config, button.dataset.effectPlayValue, lights, this._mapApplyOptions(lights));
       });
@@ -3800,6 +4405,7 @@ class DecentralightRoomCard extends HTMLElement {
       button.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
+        if (this._editingSceneOrder) return;
         dlStore().applyBasePreset(this.config);
       });
     });
@@ -3807,7 +4413,7 @@ class DecentralightRoomCard extends HTMLElement {
       button.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        dlStore().applyScene(this.config, { scene_id: button.dataset.catalogSceneApply }, this._mapApplyOptions(this._detailLightEntities()));
+        dlStore().selectScene(this.config, { scene_id: button.dataset.catalogSceneApply }, this._mapApplyOptions(this._detailLightEntities()));
       });
     });
     this.shadowRoot.querySelectorAll("[data-catalog-effect-apply]").forEach((button) => {
@@ -3918,6 +4524,305 @@ class DecentralightRoomCard extends HTMLElement {
     this._attachEffectEvents(this.shadowRoot);
   }
 
+  _syncTileOrderMask(kindChar, removedOrdinal) {
+    if (!this._canReorderTiles()) return;
+    const mask = this._tileOrderMask();
+    if (!mask) return;
+    const chars = Array.from(mask);
+    if (removedOrdinal >= 0) {
+      let seen = 0;
+      for (let i = 0; i < chars.length; i++) {
+        if (chars[i] === kindChar) {
+          if (seen === removedOrdinal) {
+            chars.splice(i, 1);
+            break;
+          }
+          seen += 1;
+        }
+      }
+    } else if (chars.length < DECENTRALIGHT_INPUT_TEXT_MAX_LENGTH) {
+      chars.push(kindChar);
+    }
+    const next = chars.join("") || DECENTRALIGHT_EMPTY_LIST_VALUE;
+    this._writeHelperText(this.config.tile_order_entity, next);
+  }
+
+  _enterSceneOrderEdit() {
+    if (!this._canReorderTiles()) {
+      return;
+    }
+    this._cancelSceneDrag();
+    this._editingSceneOrder = true;
+    this._selectedEditToken = null;
+    this._draftSceneOrder = this._favoriteOrderItems(this._sceneConfigs())
+      .filter((item) => !(item.kind === "effect" && item.preset && item.preset.playingOnly))
+      .map((item) => item.token);
+    this._render();
+  }
+
+  _cancelSceneOrderEdit() {
+    this._cancelSceneDrag();
+    this._editingSceneOrder = false;
+    this._draftSceneOrder = null;
+    this._selectedEditToken = null;
+    this._render();
+  }
+
+  _saveSceneOrderEdit() {
+    if (!this._canReorderTiles() || !Array.isArray(this._draftSceneOrder)) {
+      this._cancelSceneOrderEdit();
+      return;
+    }
+    this._cancelSceneDrag();
+    // Intersect draft with LIVE scenes & effects so a favorite removed during Reorder is never resurrected!
+    const liveHasBase = Boolean(dlNormalizeBasePreset(this.config.base_preset));
+    const liveSceneKeys = this._sceneConfigs().map((scene) => scene.key);
+    const liveSceneSet = new Set(liveSceneKeys);
+    const liveEffectKeys = this._assignedEffectPresets().map((preset) => preset.value);
+    const liveEffectSet = new Set(liveEffectKeys);
+
+    const finalTokens = [];
+    const seen = new Set();
+    this._draftSceneOrder.forEach((tok) => {
+      if (seen.has(tok)) return;
+      if (tok === "b:" && liveHasBase) {
+        finalTokens.push(tok);
+        seen.add(tok);
+      } else if (tok.startsWith("s:") && liveSceneSet.has(tok.slice(2))) {
+        finalTokens.push(tok);
+        seen.add(tok);
+      } else if (tok.startsWith("e:") && liveEffectSet.has(tok.slice(2))) {
+        finalTokens.push(tok);
+        seen.add(tok);
+      }
+    });
+    if (liveHasBase && !seen.has("b:")) finalTokens.push("b:");
+    liveSceneKeys.forEach((k) => { if (!seen.has(`s:${k}`)) finalTokens.push(`s:${k}`); });
+    liveEffectKeys.forEach((v) => { if (!seen.has(`e:${v}`)) finalTokens.push(`e:${v}`); });
+
+    const orderedScenes = finalTokens.filter((t) => t.startsWith("s:")).map((t) => t.slice(2));
+    const orderedEffects = finalTokens.filter((t) => t.startsWith("e:")).map((t) => t.slice(2));
+    const mask = finalTokens.map((t) => t[0]).join("") || DECENTRALIGHT_EMPTY_LIST_VALUE;
+    const encodedScenes = this._encodeKeyList(orderedScenes);
+    const encodedEffects = this._encodeKeyList(orderedEffects);
+
+    if (mask.length > DECENTRALIGHT_INPUT_TEXT_MAX_LENGTH || encodedScenes.length > DECENTRALIGHT_INPUT_TEXT_MAX_LENGTH || encodedEffects.length > DECENTRALIGHT_INPUT_TEXT_MAX_LENGTH) {
+      this.dispatchEvent(new CustomEvent("hass-notification", {
+        bubbles: true,
+        composed: true,
+        detail: { message: "Too many favorites to save this order. Remove an unused favorite first." },
+      }));
+      return;
+    }
+
+    this._editingSceneOrder = false;
+    this._draftSceneOrder = null;
+    this._selectedEditToken = null;
+    this._writeHelperText(this.config.scene_store_entity, encodedScenes);
+    this._writeHelperText(this.config.effect_store_entity, encodedEffects);
+    this._writeHelperText(this.config.tile_order_entity, mask);
+  }
+
+  _moveDraftToken(fromToken, toToken) {
+    if (!Array.isArray(this._draftSceneOrder) || !fromToken || !toToken || fromToken === toToken) {
+      return false;
+    }
+    const fromIdx = this._draftSceneOrder.indexOf(fromToken);
+    const toIdx = this._draftSceneOrder.indexOf(toToken);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) {
+      return false;
+    }
+    this._draftSceneOrder.splice(fromIdx, 1);
+    this._draftSceneOrder.splice(toIdx, 0, fromToken);
+    return true;
+  }
+
+  _cancelSceneDrag() {
+    const drag = this._sceneDrag;
+    if (!drag) {
+      return;
+    }
+    if (drag.holdTimer) window.clearTimeout(drag.holdTimer);
+    if (drag.autoScrollRaf) window.cancelAnimationFrame(drag.autoScrollRaf);
+    if (drag.onMove) window.removeEventListener("pointermove", drag.onMove);
+    if (drag.onUp) {
+      window.removeEventListener("pointerup", drag.onUp);
+      window.removeEventListener("pointercancel", drag.onUp);
+    }
+    if (drag.onTouchMove && drag.strip) {
+      drag.strip.removeEventListener("touchmove", drag.onTouchMove);
+    }
+    if (drag.tile) {
+      drag.tile.classList.remove("is-dragging");
+      drag.tile.style.transform = "";
+      try {
+        if (drag.pointerId != null) drag.tile.releasePointerCapture(drag.pointerId);
+      } catch (error) {
+        // Ignore release errors when pointer capture was not active.
+      }
+    }
+    this._sceneDrag = null;
+  }
+
+  _attachSceneOrderDrag() {
+    const strip = this.shadowRoot.querySelector(".scene-strip.is-editing");
+    if (!strip) {
+      return;
+    }
+    strip.querySelectorAll("[data-order-token]").forEach((tile) => {
+      tile.addEventListener("click", (event) => {
+        if (!this._editingSceneOrder) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const token = tile.dataset.orderToken;
+        if (!this._selectedEditToken && this._sceneDragSuppressClick && this._sceneDragSuppressClick.token === token && Date.now() < this._sceneDragSuppressClick.until) {
+          this._sceneDragSuppressClick = null;
+          return;
+        }
+        this._sceneDragSuppressClick = null;
+        if (!token || !Array.isArray(this._draftSceneOrder) || !this._draftSceneOrder.includes(token)) return;
+        if (!this._selectedEditToken) {
+          this._selectedEditToken = token;
+          this._render();
+        } else if (this._selectedEditToken === token) {
+          this._selectedEditToken = null;
+          this._render();
+        } else {
+          this._moveDraftToken(this._selectedEditToken, token);
+          this._selectedEditToken = null;
+          this._render();
+        }
+      });
+      tile.addEventListener("pointerdown", (event) => {
+        if (!this._editingSceneOrder || (event.button != null && event.button !== 0)) {
+          return;
+        }
+        const token = tile.dataset.orderToken;
+        if (!token || !Array.isArray(this._draftSceneOrder) || !this._draftSceneOrder.includes(token)) {
+          return;
+        }
+        this._cancelSceneDrag();
+        const isMouse = event.pointerType === "mouse";
+        const drag = {
+          strip,
+          tile,
+          token,
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          lastX: event.clientX,
+          lastY: event.clientY,
+          anchorX: event.clientX,
+          anchorY: event.clientY,
+          active: false,
+          holdTimer: 0,
+          autoScrollRaf: 0,
+          onMove: null,
+          onUp: null,
+          onTouchMove: null,
+        };
+        const reorderAt = (clientX, clientY) => {
+          const tiles = Array.from(strip.querySelectorAll("[data-order-token]"));
+          const hit = tiles.find((candidate) => {
+            if (candidate === tile) return false;
+            const r = candidate.getBoundingClientRect();
+            return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+          });
+          if (!hit) return;
+          const targetToken = hit.dataset.orderToken;
+          const fromIdx = this._draftSceneOrder.indexOf(token);
+          const toIdx = this._draftSceneOrder.indexOf(targetToken);
+          if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+          const before = tile.getBoundingClientRect();
+          this._moveDraftToken(token, targetToken);
+          if (fromIdx < toIdx) {
+            strip.insertBefore(tile, hit.nextSibling);
+          } else {
+            strip.insertBefore(tile, hit);
+          }
+          const after = tile.getBoundingClientRect();
+          drag.anchorX += (after.left - before.left);
+          drag.anchorY += (after.top - before.top);
+          tile.style.transform = `translate3d(${clientX - drag.anchorX}px, ${clientY - drag.anchorY}px, 0) scale(1.04)`;
+        };
+        const activate = () => {
+          if (drag.active || this._sceneDrag !== drag) return;
+          drag.active = true;
+          drag.anchorX = drag.lastX;
+          drag.anchorY = drag.lastY;
+          this._selectedEditToken = null;
+          strip.querySelectorAll(".is-edit-picked").forEach((el) => el.classList.remove("is-edit-picked"));
+          tile.classList.add("is-dragging");
+          try {
+            if (drag.pointerId != null) tile.setPointerCapture(drag.pointerId);
+          } catch (error) {
+            // Best-effort pointer capture for mobile webviews.
+          }
+          tile.style.transform = "translate3d(0px, 0px, 0) scale(1.04)";
+          const tickScroll = () => {
+            if (!drag.active || this._sceneDrag !== drag) return;
+            const rect = strip.getBoundingClientRect();
+            const edge = 44;
+            let step = 0;
+            if (drag.lastX < rect.left + edge) step = -8;
+            else if (drag.lastX > rect.right - edge) step = 8;
+            if (step) {
+              const prev = strip.scrollLeft;
+              strip.scrollLeft += step;
+              const delta = strip.scrollLeft - prev;
+              if (delta) {
+                drag.anchorX -= delta;
+                tile.style.transform = `translate3d(${drag.lastX - drag.anchorX}px, ${drag.lastY - drag.anchorY}px, 0) scale(1.04)`;
+                reorderAt(drag.lastX, drag.lastY);
+              }
+            }
+            drag.autoScrollRaf = window.requestAnimationFrame(tickScroll);
+          };
+          drag.autoScrollRaf = window.requestAnimationFrame(tickScroll);
+        };
+        drag.onTouchMove = (touchEvent) => {
+          if (drag.active) {
+            touchEvent.preventDefault();
+          }
+        };
+        strip.addEventListener("touchmove", drag.onTouchMove, { passive: false });
+        if (!isMouse) {
+          drag.holdTimer = window.setTimeout(activate, 180);
+        }
+        drag.onMove = (moveEvent) => {
+          if (drag.pointerId != null && moveEvent.pointerId != null && moveEvent.pointerId !== drag.pointerId) return;
+          drag.lastX = moveEvent.clientX;
+          drag.lastY = moveEvent.clientY;
+          const dist = Math.hypot(moveEvent.clientX - drag.startX, moveEvent.clientY - drag.startY);
+          if (!drag.active) {
+            if (isMouse && dist >= 6) {
+              activate();
+            } else if (!isMouse && dist > 8) {
+              this._cancelSceneDrag();
+              return;
+            }
+          }
+          if (!drag.active) return;
+          moveEvent.preventDefault();
+          tile.style.transform = `translate3d(${moveEvent.clientX - drag.anchorX}px, ${moveEvent.clientY - drag.anchorY}px, 0) scale(1.04)`;
+          reorderAt(moveEvent.clientX, moveEvent.clientY);
+        };
+        drag.onUp = (upEvent) => {
+          if (drag.pointerId != null && upEvent && upEvent.pointerId != null && upEvent.pointerId !== drag.pointerId) return;
+          const wasDrag = drag.active;
+          this._cancelSceneDrag();
+          if (wasDrag) {
+            this._sceneDragSuppressClick = { token, until: Date.now() + 350 };
+          }
+        };
+        this._sceneDrag = drag;
+        window.addEventListener("pointermove", drag.onMove, { passive: false });
+        window.addEventListener("pointerup", drag.onUp);
+        window.addEventListener("pointercancel", drag.onUp);
+      });
+    });
+  }
+
   _flashActionButton(button, label) {
     if (!button) {
       return;
@@ -3948,8 +4853,8 @@ class DecentralightRoomCard extends HTMLElement {
     this._dragStartPercent = dlClamp((current && current.brightness) || 100, 1, 100);
     this._dragSurface = event.currentTarget;
     this._dragPointerId = event.pointerId;
-    // Do NOT capture the pointer here. Capturing on pointerdown ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â before we know
-    // whether this is a horizontal brightness drag or a vertical scroll ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â makes
+    // Do NOT capture the pointer here. Capturing on pointerdown — before we know
+    // whether this is a horizontal brightness drag or a vertical scroll — makes
     // the HA mobile webview hand the touch to this element and swallow the user's
     // scroll. Capture is deferred to _moveDrag once horizontal intent is proven.
     window.addEventListener("pointermove", this._moveDragBound || (this._moveDragBound = (moveEvent) => this._moveDrag(moveEvent)), { passive: false });
@@ -3988,10 +4893,11 @@ class DecentralightRoomCard extends HTMLElement {
       } catch (error) {
         // Some HA mobile webviews reject pointer capture; best-effort only.
       }
-      if (!dlStore().beginBrightness(this._dlScopeId, this._dragStartPercent)) {
+      if (!dlStore().beginBrightness(this._dlScopeId)) {
         this._cancelPendingDrag();
         return;
       }
+      this._dragStartPercent = dlStore().activeGesture.startPercent;
       dlStore().updateBrightness(this._dlScopeId, this._percentFromDragDelta(surface, event), false);
       return;
     }
@@ -4079,8 +4985,13 @@ class DecentralightRoomCard extends HTMLElement {
     this._navigateTo(this.config.navigation_path);
   }
 
+  _dashboardPath() {
+    return String(this.config?.dashboard_path || DECENTRALIGHT_DASHBOARD_PATH).replace(/^\/+|\/+$/g, "") || DECENTRALIGHT_DASHBOARD_PATH;
+  }
+
   _navigateToHome() {
-    this._navigateTo(DECENTRALIGHT_HOME_NAVIGATION_PATH, { replace: true });
+    const target = this.config?.home_path || `/${this._dashboardPath()}/home`;
+    this._navigateTo(target, { replace: true });
   }
 
   _navigateTo(path, options = {}) {
@@ -4117,9 +5028,9 @@ class DecentralightRoomCard extends HTMLElement {
     const dist = Math.sqrt((x * x) + (y * y));
     // Wheel is conic-gradient starting red at top, clockwise. Match the pick
     // angle to that orientation: atan2(x, -y) = clockwise angle from 12 o'clock.
-    const dl = ((Math.atan2(x, -y) * 180 / Math.PI) + 360) % 360;
+    const colorAngle = ((Math.atan2(x, -y) * 180 / Math.PI) + 360) % 360;
     const saturation = dlClamp(dist / radius, 0, 1);
-    const rgb = this._hsvToRgb(dl, saturation, 1);
+    const rgb = this._hsvToRgb(colorAngle, saturation, 1);
     dlStore().setLightColor(this._editorEntity, rgb);
     // Move the pin to the picked point (clamped onto the wheel) and recolor it.
     const pin = wheel.querySelector(".color-pin");
@@ -4209,15 +5120,21 @@ class DecentralightRoomCard extends HTMLElement {
 
   _effectList(entityId) {
     const state = this._hass && this._hass.states[entityId];
-    return ((state && state.attributes && state.attributes.effect_list) || [])
+    const effects = ((state && state.attributes && state.attributes.effect_list) || [])
       .map(dlEffectValue)
       .filter(dlEffectAllowed);
+    if (dlStore()._lightSupportsColor(entityId) && !effects.includes("cosmos")) effects.push("cosmos");
+    return effects;
   }
 
   _paintEditor() {
     if (!this._editorEntity) {
       return;
     }
+    const enchantLabel = this.shadowRoot.querySelector('[data-editor] [data-effect-value="enchant"] .effect-name');
+    if (enchantLabel) enchantLabel.textContent = dlStore().individualEnchantActive(this._editorEntity) ? "Pause Enchant" : "Enchant";
+    const cosmosLabels = this.shadowRoot.querySelectorAll('[data-editor] [data-effect-value="cosmos" i] .effect-name');
+    for (const label of cosmosLabels) label.textContent = dlStore().individualCosmosActive(this._editorEntity) ? "Pause Cosmos" : "Cosmos";
     const state = dlStore().memberState.get(this._editorEntity);
     const label = this.shadowRoot.querySelector(".editor-brightness-label");
     if (label && state) {
@@ -4230,8 +5147,8 @@ class DecentralightRoomCard extends HTMLElement {
     const colorPin = this.shadowRoot.querySelector(".color-pin");
     if (colorPin && state && Array.isArray(state.rgb)) {
       const rgb = dlSafeRgb(state.rgb);
-      const [dl, sat] = this._rgbToDecentralightSat(rgb);
-      const rad = dl * Math.PI / 180;
+      const [colorAngle, sat] = this._rgbToAngleSat(rgb);
+      const rad = colorAngle * Math.PI / 180;
       colorPin.style.left = `${dlClamp(50 + Math.sin(rad) * sat * 50, 0, 100)}%`;
       colorPin.style.top = `${dlClamp(50 - Math.cos(rad) * sat * 50, 0, 100)}%`;
       colorPin.style.background = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
@@ -4518,6 +5435,76 @@ class DecentralightRoomCard extends HTMLElement {
         letter-spacing: 0.18em;
       }
 
+      .dl-section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin: 0 8px 10px;
+      }
+
+      .dl-section-head .dl-section-title {
+        margin: 0;
+      }
+
+      .scene-edit-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .scene-head-btn {
+        border: 0;
+        border-radius: 999px;
+        padding: 4px 10px;
+        background: transparent;
+        color: rgba(235, 235, 244, 0.72);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 760;
+        letter-spacing: 0.06em;
+        cursor: pointer;
+      }
+
+      .scene-head-btn.is-primary {
+        background: rgba(255, 255, 255, 0.9);
+        color: #181b22;
+        padding: 4px 12px;
+      }
+
+      .scene-strip.is-editing .scene-play,
+      .scene-strip.is-editing .flame-edit {
+        display: none;
+      }
+
+      .scene-strip.is-editing .scene-tile-wrap {
+        cursor: grab;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      .scene-strip.is-editing .scene-tile {
+        box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.22);
+      }
+
+      .scene-strip.is-editing .scene-tile-wrap.is-edit-picked .scene-tile {
+        box-shadow:
+          inset 0 0 0 3px rgba(255, 255, 255, 0.94),
+          0 8px 20px rgba(0, 0, 0, 0.34);
+      }
+
+      .scene-strip.is-editing .scene-tile-wrap.is-dragging {
+        z-index: 8;
+        cursor: grabbing;
+        pointer-events: none;
+      }
+
+      .scene-strip.is-editing .scene-tile-wrap.is-dragging .scene-tile {
+        box-shadow:
+          inset 0 0 0 2.5px rgba(255, 255, 255, 0.96),
+          0 14px 30px rgba(0, 0, 0, 0.48);
+      }
+
       .scene-strip {
         display: grid;
         grid-auto-flow: column;
@@ -4648,6 +5635,29 @@ class DecentralightRoomCard extends HTMLElement {
         background: rgba(16, 18, 24, 0.52);
       }
 
+      .flame-edit { position: absolute; left: 5px; top: 5px; padding: 6px 10px; border: 0;
+        border-radius: 14px; background: rgba(16, 18, 24, 0.72); color: #fff; font: inherit; font-size: 12px; font-weight: 720; cursor: pointer; z-index: 2; }
+      .catalog-item,
+      .flame-catalog-item { position: relative; }
+      .catalog-item .catalog-tile,
+      .flame-catalog-item .catalog-tile { width: 100%; height: 100%; cursor: pointer; }
+      .catalog-pin,
+      .flame-pin { position: absolute; right: 5px; top: 5px; z-index: 2; display: grid; place-items: center; width: 30px; height: 30px;
+        padding: 0; color: #fff; background: rgba(16, 18, 24, 0.58); border: 0; border-radius: 50%; cursor: pointer; }
+      .catalog-pin ha-icon { --mdc-icon-size: 18px; width: 18px; height: 18px; pointer-events: none; }
+      .catalog-pin.is-assigned { color: #181b22; background: rgba(255, 255, 255, 0.92); }
+      .catalog-hint { margin: 0 0 12px 4px; color: rgba(235, 235, 244, 0.64); font-size: 12px; font-weight: 600; line-height: 1.3; }
+      dialog[data-flame-dialog] { width: min(340px, 85vw); max-height: 85dvh; overflow: auto;
+        color: var(--primary-text-color); background: var(--card-background-color); border: 0; border-radius: 16px; padding: 20px; }
+      dialog[data-flame-dialog]::backdrop { background: #0009; }
+      [data-flame-dialog] form, [data-flame-dialog] label { display: grid; gap: 8px; }
+      [data-flame-dialog] form { gap: 16px; }
+      [data-flame-dialog] h2 { margin: 0; }
+      [data-flame-dialog] input, [data-flame-dialog] select, [data-flame-dialog] button {
+        box-sizing: border-box; max-width: 100%; min-height: 42px; font: inherit; border-radius: 8px; }
+      [data-flame-dialog] input[type=color] { width: 100%; }
+      .flame-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
       .scene-play::before {
         content: "";
         display: block;
@@ -4698,7 +5708,7 @@ class DecentralightRoomCard extends HTMLElement {
         border-radius: 16px;
         color: var(--light-ink, #fff);
         background:
-          linear-gradient(180deg, rgba(var(--light-rgb), 0.86), rgba(var(--light-rgb), 0.46)),
+          linear-gradient(180deg, rgba(var(--light-rgb), 0.86), rgba(var(--light-end-rgb), 0.46)),
           #343a56;
         overflow: hidden;
       }
@@ -5439,7 +6449,7 @@ class DecentralightRoomCard extends HTMLElement {
         background: linear-gradient(0deg, #d8d8d8 0 var(--editor-brightness, 74%), #4f535d var(--editor-brightness, 74%) 100%);
       }
 
-      \x40media (max-width: 420px) {
+      @media (max-width: 420px) {
         .surface-row {
           padding-left: 22px;
           padding-right: 22px;
@@ -5494,6 +6504,97 @@ class DecentralightSectionLabel extends HTMLElement {
       <div class="label">${dlEscape(this.config.label || "")}</div>
     `;
   }
+}
+
+class DecentralightDefaultDashboard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" }).innerHTML = `
+      <style>
+        :host { display: block; padding: 8px 4px; }
+        button { min-height: 44px; padding: 8px 16px; font: inherit; cursor: pointer;
+          border: 1px solid var(--divider-color); border-radius: 12px;
+          background: var(--card-background-color); color: var(--primary-text-color); }
+        button:disabled { cursor: default; }
+        p { margin: 6px 4px; color: var(--secondary-text-color); font-size: 0.875rem; }
+      </style>
+      <button type="button" aria-describedby="scope" disabled>Make Decentralight my default dashboard</button>
+      <p id="scope">Applies to your Home Assistant account on all devices.</p>
+      <p role="status"></p>`;
+    this._button = this.shadowRoot.querySelector("button");
+    this._status = this.shadowRoot.querySelector('[role="status"]');
+    this._button.addEventListener("click", () => this._saveDefault());
+  }
+
+  setConfig(config) {
+    this.config = config || {};
+  }
+
+  _dashboardPath() {
+    return String(this.config?.dashboard_path || DECENTRALIGHT_DASHBOARD_PATH).replace(/^\/+|\/+$/g, "") || DECENTRALIGHT_DASHBOARD_PATH;
+  }
+
+  getCardSize() { return 2; }
+
+  set hass(hass) {
+    const previous = this._hass;
+    this._hass = hass;
+    if (previous?.connection !== hass.connection || previous?.user?.id !== hass.user?.id) {
+      this._pending = null;
+      this._result = "";
+    } else if (!this._pending && previous?.userData?.default_panel !== hass.userData?.default_panel) {
+      this._result = "";
+    }
+    this._update();
+  }
+
+  _update() {
+    const dashboardPath = this._dashboardPath();
+    const saved = this._result === "saved" || this._hass?.userData?.default_panel === dashboardPath;
+    const failed = this._result === "error";
+    let message = "";
+    if (this._pending) message = "Saving…";
+    else if (failed) message = "Couldn’t confirm the default dashboard. Tap to retry.";
+    else if (saved) message = "Decentralight is your default dashboard.";
+    this._button.disabled = !this._hass?.connection || !!this._pending || (saved && !failed);
+    if (this._status.textContent !== message) this._status.textContent = message;
+  }
+
+  async _saveDefault() {
+    if (this._button.disabled) return;
+    const dashboardPath = this._dashboardPath();
+    const connection = this._hass.connection;
+    const attempt = Symbol();
+    this._pending = attempt;
+    this._result = "";
+    this._update();
+    const getCore = () => connection.sendMessagePromise({ type: "frontend/get_user_data", key: "core" });
+    try {
+      const { value } = await getCore();
+      if (this._pending !== attempt) return;
+      if (value?.default_panel !== dashboardPath) {
+        await connection.sendMessagePromise({
+          type: "frontend/set_user_data",
+          key: "core",
+          value: { ...value, default_panel: dashboardPath },
+        });
+        const verified = await getCore();
+        if (verified.value?.default_panel !== dashboardPath) throw new Error("Default changed");
+      }
+      if (this._pending === attempt) this._result = "saved";
+    } catch {
+      if (this._pending === attempt) this._result = "error";
+    } finally {
+      if (this._pending === attempt) {
+        this._pending = null;
+        this._update();
+      }
+    }
+  }
+}
+
+if (!customElements.get("decentralight-default-dashboard")) {
+  customElements.define("decentralight-default-dashboard", DecentralightDefaultDashboard);
 }
 
 if (!customElements.get("decentralight-room-card")) {
